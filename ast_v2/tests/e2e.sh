@@ -99,7 +99,9 @@ out=$("$HX" context "Where is greet defined?" 2>&1)
 expect "context picks the function the question names" "$out" "def greet(name):"
 
 # 11. Corrupting a stored AST is caught by verify.
-f=$(find .git/hxast/asts -name '*.jz' | sed -n 1p)   # sed reads everything, so find never gets a broken pipe
+oid=$(git rev-parse HEAD:src/math_ops.py)   # a tree that HEAD uses (find's order differs between systems)
+f=".git/hxast/asts/python/${oid:0:2}/$oid.jz"
+[ -f "$f" ] || fail "no stored tree for src/math_ops.py at $f"
 cp "$f" "$T/saved.jz"
 printf 'not zlib data' > "$f"
 if "$HX" verify >/dev/null 2>&1; then fail "verify should fail after damaging a compressed AST"; fi

@@ -1,0 +1,9 @@
+# Only include/, src/ and ast_v2/ (without its build folders) are needed.
+**/build/
+**/eval-*/
+**/.git
+ast_v0/
+ast_v1/
+docs/
+*.md
+!ast_v2/*.md

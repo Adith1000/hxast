@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -265,6 +266,22 @@ UpdateStats update(const Repo& repo, Store& store, const std::string& rev, unsig
   std::mutex err_mu;
   std::string first_error;
   UpdateStats st;
+  // One git reader and one parser per thread, started here before any worker thread runs; a parse task
+  // borrows a free pair (at most `jobs` tasks run at once, so one is always free).
+  struct Worker {
+    std::unique_ptr<BlobReader> reader;
+    AstBuilder builder;
+  };
+  const size_t nworkers = std::min<size_t>(std::max(1u, jobs), batches);
+  std::vector<std::unique_ptr<Worker>> workers;
+  for (size_t w = 0; w < nworkers; ++w) {
+    workers.push_back(std::make_unique<Worker>());
+    workers.back()->reader = std::make_unique<BlobReader>(repo);
+  }
+  std::vector<Worker*> free_workers;
+  for (auto& w : workers) free_workers.push_back(w.get());
+  std::mutex free_mu;
+  std::condition_variable free_cv;
   {
     std::lock_guard<std::mutex> one_dag_at_a_time(helios_mutex());   // Helios has one thread pool per process
     sanitize_dag(tasks);
@@ -277,10 +294,25 @@ UpdateStats update(const Repo& repo, Store& store, const std::string& rev, unsig
             if (errors == 0) st = publish_update(store, plan, parsed, skipped, elapsed());
           } else {
             const size_t b = std::stoul(id.substr(6));
-            BlobReader reader(repo);
-            AstBuilder builder;
+            Worker* w = nullptr;
+            {
+              std::unique_lock<std::mutex> lock(free_mu);
+              free_cv.wait(lock, [&] { return !free_workers.empty(); });
+              w = free_workers.back();
+              free_workers.pop_back();
+            }
+            struct Return {   // hand the pair back even if parsing throws
+              std::mutex& mu;
+              std::condition_variable& cv;
+              std::vector<Worker*>& list;
+              Worker* w;
+              ~Return() {
+                { std::lock_guard<std::mutex> lock(mu); list.push_back(w); }
+                cv.notify_one();
+              }
+            } give_back{free_mu, free_cv, free_workers, w};
             for (size_t i = b; i < work.size(); i += batches) {
-              Parsed p = parse_blob(reader, builder, *work[i].lang, work[i].oid);
+              Parsed p = parse_blob(*w->reader, w->builder, *work[i].lang, work[i].oid);
               store.put_parsed(work[i].lang->name, work[i].oid, p.ast, p.symbols);
               (is_skipped_ast(p.ast) ? skipped : parsed)++;
             }
