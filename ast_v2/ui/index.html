@@ -1,0 +1,1402 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hxast</title>
+<link rel="icon" href="data:,">
+<style>
+:root{
+  --bg:#F5F7FA; --surface:#FFFFFF; --surface2:#ECF0F5; --fg:#101C2E; --muted:#5B6B80; --line:#D3DAE4; --link:#1F5AA6;
+  --hot:#E8890C; --hot-soft:#FFEBCF; --hot-ink:#7A3F00;
+  --cold:#8A97A9; --cold-soft:#E4E9F0;
+  --dom:#2F5DA8; --dom-soft:#DCE7F7; --dom-ink:#17325E;
+  --eng:#12807F; --eng-soft:#D5EEEC; --eng-ink:#0B4D4C;
+  --bad:#B8362B; --bad-soft:#FBE3E0; --ok:#1E7B4B; --ok-soft:#DDF3E7; --str:#1E7B4B;
+  --code-bg:#0F1B2D; --code-fg:#DCE6F5;
+  --shadow:0 1px 2px rgba(16,28,46,.08),0 8px 24px rgba(16,28,46,.10);
+  --sans:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#0B1220; --surface:#111B2E; --surface2:#18253C; --fg:#E7EDF6; --muted:#9AABC3; --line:#24344E; --link:#7DB4F2;
+    --hot:#FFB02E; --hot-soft:#3C2A08; --hot-ink:#FFD38A;
+    --cold:#7C8AA0; --cold-soft:#1B2840;
+    --dom:#6FA0EC; --dom-soft:#172B4D; --dom-ink:#BBD3F7;
+    --eng:#4DBDBB; --eng-soft:#0F3A3A; --eng-ink:#A9E6E4;
+    --bad:#FF8479; --bad-soft:#3B1713; --ok:#5CCB8E; --ok-soft:#10301F; --str:#7BD3A2;
+    --code-bg:#070D18; --code-fg:#DCE6F5;
+    --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.35);
+    color-scheme:dark;
+  }
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 var(--sans);-webkit-font-smoothing:antialiased;overflow:hidden}
+button,select,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+a{color:var(--link)}
+code,pre{font-family:var(--mono)}
+:focus-visible{outline:2px solid var(--link);outline-offset:1px}
+[hidden]{display:none!important}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.mono{font-family:var(--mono)}
+.muted{color:var(--muted)}
+
+.app{display:flex;flex-direction:column;height:100%}
+#welcome,#shell{flex:1;min-height:0}
+.top{display:flex;align-items:center;gap:10px;padding:8px 14px;background:var(--surface);border-bottom:1px solid var(--line);min-width:0;flex-wrap:wrap}
+.brand{font:700 17px var(--sans);letter-spacing:-.01em;margin-right:4px}
+.brand i{font-style:normal;color:var(--hot)}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border:1px solid var(--line);border-radius:99px;background:var(--surface2);font-size:12.5px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip b{font-weight:600}
+.spacer{flex:1}
+.btn{padding:5px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-size:13px}
+.btn:hover{border-color:var(--fg)}
+.btn.primary{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+.btn.hot{background:var(--hot);border-color:var(--hot);color:#101C2E;font-weight:600}
+.btn:disabled{opacity:.45;cursor:default}
+.btn.small{padding:2px 8px;font-size:12px}
+select{padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--surface);max-width:340px;min-width:0}
+.status{font-size:12.5px;color:var(--muted);display:inline-flex;gap:8px;align-items:center}
+.pill{display:inline-block;padding:1px 8px;border-radius:99px;font-size:11.5px;font-weight:500;border:1px solid transparent}
+.pill.hot{background:var(--hot-soft);color:var(--hot-ink);border-color:var(--hot)}
+.pill.cold{background:var(--cold-soft);color:var(--muted);border-color:var(--cold)}
+.pill.ok{background:var(--ok-soft);color:var(--ok)}
+.pill.bad{background:var(--bad-soft);color:var(--bad)}
+.pill.dom{background:var(--dom-soft);color:var(--dom-ink)}
+.banner{padding:8px 14px;background:var(--hot-soft);color:var(--hot-ink);border-bottom:1px solid var(--hot);display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.banner.err{background:var(--bad-soft);color:var(--bad);border-color:var(--bad)}
+.banner .spacer{flex:1}
+.confirm{display:inline-flex;gap:8px;align-items:center;font-size:13px}
+
+/* welcome */
+#welcome{display:grid;place-items:center;padding:24px;overflow:auto}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:24px;box-shadow:var(--shadow)}
+#welcome .card{width:min(640px,100%)}
+#welcome h1{font:700 26px var(--sans);margin:0 0 4px;letter-spacing:-.02em}
+#welcome p{margin:0 0 16px;color:var(--muted)}
+.row{display:flex;gap:8px}
+.row input{flex:1;min-width:0;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.recent{margin-top:16px;display:flex;flex-direction:column;gap:4px}
+.recent button{text-align:left;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-family:var(--mono);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.recent button:hover{border-color:var(--fg)}
+.hint{font-size:12.5px;color:var(--muted);margin-top:12px}
+.err-text{color:var(--bad);margin-top:10px;white-space:pre-wrap}
+.spin{display:inline-block;width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--hot);border-radius:50%;animation:sp .8s linear infinite;vertical-align:-2px}
+@keyframes sp{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation:none}}
+
+/* shell */
+.shell{display:grid;grid-template-columns:290px minmax(0,1fr) 380px;min-height:0;min-width:0}
+.shell.nochat{grid-template-columns:290px minmax(0,1fr)}
+.shell>*{min-height:0;min-width:0;display:flex;flex-direction:column;background:var(--surface)}
+#side{border-right:1px solid var(--line)}
+#chat{border-left:1px solid var(--line)}
+#main{background:var(--bg)}
+.tabbar{display:flex;border-bottom:1px solid var(--line)}
+.tabbar button{flex:1;padding:9px 6px;border:0;border-bottom:2px solid transparent;background:none;font-weight:500;color:var(--muted)}
+.tabbar button[aria-selected=true]{color:var(--fg);border-bottom-color:var(--hot)}
+.panel{flex:1;min-height:0;overflow:auto;padding:8px}
+.search{padding:8px 8px 0}
+.search input{width:100%;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+.search .row{margin-top:6px}
+
+/* file tree */
+.tree{list-style:none;margin:0;padding:0}
+.tree ul{list-style:none;margin:0;padding:0 0 0 14px;border-left:1px solid var(--line);margin-left:9px}
+.tr{display:flex;align-items:center;gap:6px;width:100%;padding:3px 6px;border:0;background:none;text-align:left;border-radius:6px;font-size:13px;min-width:0}
+.tr:hover{background:var(--surface2)}
+.tr.active{background:var(--hot-soft);color:var(--hot-ink)}
+.tr .tg{width:12px;color:var(--muted);flex:none;font-size:10px}
+.tr .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.tr .ct{margin-left:auto;color:var(--muted);font-size:11.5px;flex:none}
+.dot{width:8px;height:8px;border-radius:50%;flex:none;display:inline-block}
+.dot.python{background:var(--dom)} .dot.cpp{background:var(--eng)}
+.flat .dir{color:var(--muted)}
+
+/* symbol and history lists */
+.list{display:flex;flex-direction:column;gap:2px}
+.li{display:flex;flex-direction:column;align-items:stretch;gap:1px;padding:6px 8px;border:0;background:none;text-align:left;border-radius:8px;min-width:0}
+.li:hover{background:var(--surface2)}
+.li.active{background:var(--hot-soft)}
+.li .l1{display:flex;align-items:center;gap:8px;min-width:0}
+.li .l2{color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kind{font:500 10.5px var(--mono);padding:0 6px;border-radius:5px;background:var(--surface2);color:var(--muted);flex:none}
+.kind.fn{background:var(--dom-soft);color:var(--dom-ink)}
+.kind.ty{background:var(--eng-soft);color:var(--eng-ink)}
+.kind.decl{background:transparent;border:1px dashed var(--cold)}
+.sym{font-family:var(--mono);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.sec-h{margin:10px 6px 4px;font:600 11.5px var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.empty{padding:14px 10px;color:var(--muted);font-size:13px}
+.commit .sub{color:var(--muted);font-size:12px}
+
+/* main */
+.fhead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;background:var(--surface);border-bottom:1px solid var(--line)}
+.fhead .path{font:600 13.5px var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;background:var(--surface);padding:3px 10px;font-size:12px}
+.seg button[aria-pressed=true]{background:var(--fg);color:var(--bg)}
+.work{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.work[data-mode=ast]{grid-template-columns:minmax(0,1fr) 0}
+.work[data-mode=src]{grid-template-columns:0 minmax(0,1fr)}
+.work>section{min-height:0;min-width:0;overflow:hidden;display:flex;flex-direction:column}
+.work[data-mode=ast]>.srcp,.work[data-mode=src]>.astp{display:none}
+.astp{border-right:1px solid var(--line)}
+.ph{padding:6px 12px;font:600 11.5px var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);background:var(--surface);border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:center}
+.ph .spacer{flex:1}
+.scroller{flex:1;min-height:0;overflow:auto}
+#ast{padding:6px 8px 40px;font:12.5px/1.55 var(--mono);min-width:max-content}
+.nr{display:flex;align-items:baseline;gap:6px;padding:1px 6px;border-radius:5px;cursor:pointer;white-space:nowrap}
+.nr:hover{background:var(--surface2)}
+.nr.sel{background:var(--hot-soft);box-shadow:inset 2px 0 0 var(--hot)}
+.nr.err .t{color:var(--bad)}
+.nr .tg{width:12px;flex:none;color:var(--muted);font-size:10px;text-align:center}
+.nr .f{color:var(--muted)}
+.nr .t{font-weight:600}
+.nr .x{color:var(--str)}
+.nr .r{color:var(--muted);font-size:11px;margin-left:6px}
+.nr .nc{color:var(--muted);font-size:11px}
+.nk{margin-left:14px;border-left:1px solid var(--line);padding-left:2px}
+.more{margin:2px 0 2px 18px}
+.src{display:flex;min-width:max-content;font:12.5px/1.55 var(--mono)}
+.src pre{margin:0;font:inherit}
+.gut{padding:8px 10px;text-align:right;color:var(--muted);user-select:none;border-right:1px solid var(--line);background:var(--surface);position:sticky;left:0}
+.code{padding:8px 14px;white-space:pre;tab-size:4;flex:1;cursor:text}
+mark{background:var(--hot-soft);color:inherit;outline:1px solid var(--hot);border-radius:2px}
+.detail{background:var(--surface);border-top:1px solid var(--line);padding:8px 12px;min-height:74px;max-height:150px;overflow:auto;font-size:12.5px}
+.crumbs{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin-bottom:4px}
+.crumbs button{border:1px solid var(--line);background:var(--surface2);border-radius:6px;padding:0 6px;font:11.5px var(--mono)}
+.crumbs span{color:var(--muted)}
+.kv{display:flex;flex-wrap:wrap;gap:4px 16px;color:var(--muted)}
+.kv b{color:var(--fg);font-weight:600;font-family:var(--mono)}
+.placeholder{display:grid;place-items:center;flex:1;color:var(--muted);text-align:center;padding:24px}
+
+/* chat */
+.chead{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line)}
+.chead b{font-weight:700}
+.msgs{flex:1;min-height:0;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:12px}
+.msg.user{align-self:flex-end;max-width:92%;background:var(--fg);color:var(--bg);padding:7px 12px;border-radius:14px 14px 4px 14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.bot{align-self:stretch;display:flex;flex-direction:column;gap:8px}
+.bot .txt{overflow-wrap:anywhere}
+.bot .txt p{margin:0 0 8px}
+.bot .txt p:last-child{margin-bottom:0}
+.bot .txt p.h{font-weight:700}
+.bot .txt ul,.bot .txt ol{margin:0 0 8px;padding-left:20px}
+.bot .txt code{background:var(--surface2);padding:0 5px;border-radius:4px;font-size:12.5px}
+.bot .txt pre.code-block{margin:0 0 8px;padding:10px 12px;background:var(--code-bg);color:var(--code-fg);border-radius:8px;overflow:auto;font-size:12.5px;line-height:1.5}
+.bot .txt pre.code-block code{background:none;padding:0;color:inherit}
+a.cite{font-family:var(--mono);font-size:12.5px;text-decoration:none;border-bottom:1px dotted var(--link)}
+.tool{border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:12px;overflow:hidden}
+.tool .th{display:flex;align-items:center;gap:8px;padding:4px 8px;min-width:0}
+.tool .nm{font:600 12px var(--mono);flex:none}
+.tool .ar{font:12px var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.tool .sm{padding:0 8px 4px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tool.bad{border-color:var(--bad)}
+.note{font-size:12.5px;color:var(--hot-ink);background:var(--hot-soft);padding:4px 10px;border-radius:8px}
+.errbox{font-size:13px;color:var(--bad);background:var(--bad-soft);padding:6px 10px;border-radius:8px;white-space:pre-wrap}
+.usage{font-size:11.5px;color:var(--muted)}
+.sugg{display:flex;flex-direction:column;gap:6px}
+.sugg button{text-align:left;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.sugg button:hover{border-color:var(--fg)}
+.composer{border-top:1px solid var(--line);padding:8px;display:flex;gap:8px;align-items:flex-end}
+.focus{display:flex;align-items:center;gap:6px;padding:6px 10px 0;font-size:12px;color:var(--muted);min-width:0}
+.focus .chip{max-width:none;flex:0 1 auto}
+.focus button{border:0;background:none;color:var(--muted);padding:0 4px;font-size:14px;line-height:1}
+.ctx{border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:12px}
+.ctx summary{cursor:pointer;padding:4px 8px;color:var(--muted);list-style-position:inside}
+.ctx ul{margin:0;padding:0 8px 6px 22px}
+.ctx li{margin:1px 0;overflow-wrap:anywhere}
+.chg{display:flex;flex-direction:column;gap:2px;margin:0 0 6px 18px}
+.chg .row{display:flex;gap:6px;align-items:baseline;padding:2px 6px;border:0;background:none;text-align:left;border-radius:6px;font-size:12.5px;min-width:0}
+.chg .row:hover{background:var(--surface2)}
+.chg .q{font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.chg details{margin:0 0 2px 10px}
+.chg summary{cursor:pointer;color:var(--muted);font-size:12px}
+.chg pre,.hist pre{margin:4px 0;padding:6px 8px;background:var(--code-bg);color:var(--code-fg);border-radius:6px;font-size:11.5px;overflow:auto}
+.ch-added{background:var(--ok-soft);color:var(--ok)} .ch-removed{background:var(--bad-soft);color:var(--bad)}
+.ch-modified{background:var(--hot-soft);color:var(--hot-ink)} .ch-renamed,.ch-moved{background:var(--dom-soft);color:var(--dom-ink)}
+.hist{border:1px solid var(--line);border-radius:10px;padding:6px;margin:4px 0 10px;background:var(--bg)}
+.hist .head{display:flex;align-items:center;gap:6px;padding:2px 4px 6px;font-weight:600}
+.ctx .lv{font:500 10.5px var(--mono);padding:0 5px;border-radius:5px;background:var(--surface2);color:var(--muted);margin-right:4px}
+.composer textarea{flex:1;resize:none;max-height:140px;min-height:38px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.note-line{padding:6px 12px;font-size:12px;line-height:1.4;color:var(--hot-ink);background:var(--hot-soft);border-bottom:1px solid var(--hot)}
+.setup{margin:12px;padding:12px;border:1px dashed var(--cold);border-radius:10px;font-size:13px}
+.setup pre{margin:8px 0 0;padding:8px 10px;background:var(--code-bg);color:var(--code-fg);border-radius:8px;overflow:auto;font-size:12px}
+
+.tabs{display:none}
+.toast{position:fixed;left:14px;bottom:14px;z-index:20;max-width:min(520px,calc(100% - 28px));padding:8px 14px;border-radius:10px;background:var(--fg);color:var(--bg);box-shadow:var(--shadow);font-size:13px}
+
+@media (max-width:1180px){.shell{grid-template-columns:260px minmax(0,1fr) 340px}.shell.nochat{grid-template-columns:260px minmax(0,1fr)}}
+@media (max-width:900px){
+  #btnChat{display:none}
+  .shell,.shell.nochat{grid-template-columns:minmax(0,1fr)}
+  .shell>*{display:none}
+  .shell[data-view=files]>#side,.shell[data-view=code]>#main,.shell[data-view=chat]>#chat{display:flex}
+  .tabs{display:flex;border-top:1px solid var(--line);background:var(--surface)}
+  .tabs button{flex:1;padding:12px 6px;border:0;background:none;font-weight:600;color:var(--muted)}
+  .tabs button[aria-selected=true]{color:var(--fg);box-shadow:inset 0 2px 0 var(--hot)}
+  .work{grid-template-columns:minmax(0,1fr)!important}
+  .astp{border-right:0}
+  .work[data-mode=split]>.srcp{display:none}
+}
+</style>
+</head>
+<body>
+<div id="app" class="app">
+  <header class="top">
+    <div class="brand">hx<i>ast</i></div>
+    <span id="repoChip" class="chip" hidden></span>
+    <label class="sr" for="revSel">Commit</label>
+    <select id="revSel" hidden></select>
+    <span id="status" class="status" hidden></span>
+    <div class="spacer"></div>
+    <span id="hookConfirm" class="confirm" hidden></span>
+    <button id="btnHook" class="btn" hidden>Auto-index on commit</button>
+    <button id="btnChat" class="btn" hidden aria-pressed="true">Bot</button>
+    <button id="btnSwitch" class="btn" hidden>Change repository</button>
+  </header>
+  <div id="banner" class="banner" hidden></div>
+
+  <section id="welcome">
+    <div class="card">
+      <h1>Explore a repository as a syntax tree</h1>
+      <p>Give a folder on this computer or an <span class="mono">https://</span> git URL. hxast parses every Python and C/C++ file and keeps the index current as you commit. Then browse the trees and ask the bot about the code.</p>
+      <form id="openForm" class="row">
+        <label class="sr" for="openInput">Repository folder or https URL</label>
+        <input id="openInput" type="text" autocomplete="off" spellcheck="false" placeholder="/path/to/repo   or   https://github.com/owner/repo">
+        <button id="openBtn" class="btn primary" type="submit">Open</button>
+      </form>
+      <div id="openErr" class="err-text" hidden></div>
+      <div id="recent" class="recent" hidden></div>
+      <div class="hint">Local folders are read in place; the index is stored inside the repository's .git folder. A URL is cloned into ~/.hxast/repos first.</div>
+    </div>
+  </section>
+
+  <div id="shell" class="shell" hidden data-view="code">
+    <aside id="side">
+      <div class="tabbar" role="tablist">
+        <button role="tab" id="tabFiles" aria-selected="true">Files</button>
+        <button role="tab" id="tabSyms" aria-selected="false">Symbols</button>
+        <button role="tab" id="tabHist" aria-selected="false">History</button>
+      </div>
+      <div id="pFiles" class="panel-wrap" style="display:flex;flex-direction:column;flex:1;min-height:0">
+        <div class="search"><label class="sr" for="fileQ">Filter files</label><input id="fileQ" type="search" placeholder="Filter files" autocomplete="off"></div>
+        <div id="fileTree" class="panel"></div>
+      </div>
+      <div id="pSyms" class="panel-wrap" style="display:none;flex-direction:column;flex:1;min-height:0">
+        <div class="search">
+          <label class="sr" for="symQ">Search symbols</label><input id="symQ" type="search" placeholder="Find a function, class, macro..." autocomplete="off">
+          <div class="row"><label class="sr" for="symKind">Kind</label>
+            <select id="symKind"><option value="">any kind</option><option>function</option><option>method</option><option>class</option><option>struct</option><option>enum</option><option>namespace</option><option>typedef</option><option>macro</option><option>variable</option><option>field</option><option>prototype</option><option>method_decl</option></select></div>
+        </div>
+        <div id="symList" class="panel"></div>
+      </div>
+      <div id="pHist" class="panel-wrap" style="display:none;flex-direction:column;flex:1;min-height:0">
+        <div id="histList" class="panel"></div>
+      </div>
+    </aside>
+
+    <main id="main">
+      <div id="fhead" class="fhead" hidden>
+        <span id="fpath" class="path"></span>
+        <span id="fbadges"></span>
+        <span class="spacer" style="flex:1"></span>
+        <div class="seg" role="group" aria-label="Layout"><button id="mSplit" aria-pressed="true">Split</button><button id="mAst" aria-pressed="false">AST</button><button id="mSrc" aria-pressed="false">Source</button></div>
+        <button id="btnAsk" class="btn small">Ask the bot</button>
+      </div>
+      <div id="work" class="work" data-mode="split" hidden>
+        <section class="astp">
+          <div class="ph">Syntax tree <span class="spacer"></span>
+            <label class="sr" for="depthSel">Expand to depth</label>
+            <select id="depthSel" style="padding:1px 4px;font-size:12px"><option value="">Expand...</option><option value="1">collapse all</option><option value="2">2 levels</option><option value="3">3 levels</option><option value="4">4 levels</option><option value="6">6 levels</option><option value="99">everything</option></select>
+            <button id="btnErr" class="btn small" hidden>Next error</button>
+          </div>
+          <div class="scroller" id="astScroll"><div id="ast" role="tree" aria-label="Syntax tree"></div></div>
+        </section>
+        <section class="srcp">
+          <div class="ph">Source <span class="spacer"></span><span id="srcNote" class="muted" style="text-transform:none;letter-spacing:0;font-weight:400"></span></div>
+          <div class="scroller" id="srcScroll"><div class="src"><pre id="gut" class="gut" aria-hidden="true"></pre><pre id="code" class="code" tabindex="0" aria-label="Source code"></pre></div></div>
+        </section>
+      </div>
+      <div id="detail" class="detail" hidden></div>
+      <div id="placeholder" class="placeholder">Pick a file on the left.</div>
+    </main>
+
+    <aside id="chat">
+      <div class="chead"><b>Ask about <span id="chatRepo"></span></b><span id="chatModel" class="pill dom" hidden></span><span class="spacer" style="flex:1"></span><button id="btnClear" class="btn small">New chat</button></div>
+      <div id="chatNote" class="note-line" hidden></div>
+      <div id="chatSetup" class="setup" hidden></div>
+      <div id="msgs" class="msgs" aria-live="polite"></div>
+      <div id="focusBar" class="focus" hidden></div>
+      <form id="composer" class="composer">
+        <label class="sr" for="chatIn">Question</label>
+        <textarea id="chatIn" rows="1" placeholder="Ask about this repository..."></textarea>
+        <button id="chatSend" class="btn primary" type="submit">Send</button>
+        <button id="chatStop" class="btn" type="button" hidden>Stop</button>
+      </form>
+    </aside>
+  </div>
+
+  <nav id="tabs" class="tabs" aria-label="Sections">
+    <button data-v="files" aria-selected="false">Files</button>
+    <button data-v="code" aria-selected="true">Code</button>
+    <button data-v="chat" aria-selected="false">Bot</button>
+  </nav>
+</div>
+<div id="toast" class="toast" role="status" hidden></div>
+
+<script>
+(function () {
+'use strict';
+
+/* ------------------------------------------------------------------ helpers */
+const $ = (s, r) => (r || document).querySelector(s);
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  if (attrs) for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k === 'text') e.textContent = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'dataset') Object.assign(e.dataset, v);
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    e.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  return e;
+}
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const enc = encodeURIComponent;
+const utf8 = new TextEncoder(), utf8d = new TextDecoder();
+const short = s => (s || '').slice(0, 7);
+function clear(e) { while (e.firstChild) e.removeChild(e.firstChild); }
+let toastTimer = 0;
+function toast(msg, ms) {
+  const t = $('#toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, ms || 5000);
+}
+function ago(iso) {
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (!(s >= 0)) return '';
+  if (s < 90) return 'just now';
+  if (s < 3600) return Math.round(s / 60) + ' min ago';
+  if (s < 86400) return Math.round(s / 3600) + ' h ago';
+  if (s < 86400 * 60) return Math.round(s / 86400) + ' d ago';
+  return iso.slice(0, 10);
+}
+
+/* ------------------------------------------------------------------ access token and API */
+const params = new URLSearchParams(location.search);
+let token = params.get('t') || sessionStorage.getItem('hxtoken') || '';
+if (params.get('t')) {
+  sessionStorage.setItem('hxtoken', params.get('t'));
+  params.delete('t');
+  history.replaceState(null, '', location.pathname + (params.toString() ? '?' + params : ''));
+}
+async function api(path, opts) {
+  const o = opts || {};
+  const res = await fetch(path, {
+    method: o.method || 'GET',
+    headers: Object.assign({ 'X-HX-Token': token }, o.body ? { 'Content-Type': 'application/json' } : {}),
+    body: o.body ? JSON.stringify(o.body) : undefined,
+    signal: o.signal,
+  });
+  const text = await res.text();
+  if (o.raw && res.ok) return text;
+  let data = null;
+  try { data = JSON.parse(text); } catch (e) { /* not JSON */ }
+  if (!res.ok) {
+    const err = new Error((data && data.error) || res.statusText || 'request failed');
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+/* ------------------------------------------------------------------ state */
+const S = {
+  config: { botEnabled: false, model: '' },
+  repo: null,          // {id, name, root, hooks}
+  R: '',               // API prefix for the open repo
+  commits: [], head: null, rev: '', followHead: true,
+  files: [], fileMap: new Map(), open: new Set(), tree: null, treeQuery: '',
+  cur: null,           // the open file: {path, lang, source, bytes, ast, nodes, lines, ...}
+  sel: null, hl: null, openSeq: 0,
+  lastIndex: null,
+  chat: { history: [], busy: false, abort: null, focus: null },   // focus: {path, start_line, end_line} for the next question
+  poll: 0,
+};
+window.__hx = S;   // handy for debugging in the console
+
+const isIndexed = sha => { const c = S.commits.find(c => c.sha === sha); return !!(c && c.indexed); };
+
+/* ------------------------------------------------------------------ views */
+function showWelcome(msg) {
+  $('#welcome').hidden = false; $('#shell').hidden = true; $('#tabs').hidden = true;
+  for (const id of ['repoChip', 'revSel', 'status', 'btnHook', 'btnChat', 'btnSwitch', 'hookConfirm']) $('#' + id).hidden = true;
+  $('#banner').hidden = true;
+  clearInterval(S.poll);
+  const err = $('#openErr');
+  if (msg) { err.textContent = msg; err.hidden = false; } else err.hidden = true;
+  renderRecent();
+  $('#openInput').focus();
+}
+function showWorkspace() {
+  $('#welcome').hidden = true; $('#shell').hidden = false; $('#tabs').hidden = false;
+  for (const id of ['repoChip', 'revSel', 'btnHook', 'btnChat', 'btnSwitch']) $('#' + id).hidden = false;
+}
+function setBanner(html, kind, actions) {
+  const b = $('#banner');
+  clear(b);
+  if (!html) { b.hidden = true; return; }
+  b.className = 'banner' + (kind === 'err' ? ' err' : '');
+  b.append(h('span', { text: html }), h('span', { class: 'spacer' }), ...(actions || []));
+  b.hidden = false;
+}
+
+/* ------------------------------------------------------------------ open a repository */
+function recents() { try { return JSON.parse(localStorage.getItem('hxrecent') || '[]'); } catch (e) { return []; } }
+function remember(src) {
+  try { localStorage.setItem('hxrecent', JSON.stringify([src].concat(recents().filter(x => x !== src)).slice(0, 6))); } catch (e) { /* ignore */ }
+}
+function renderRecent() {
+  const box = $('#recent'); clear(box);
+  const r = recents();
+  box.hidden = !r.length;
+  if (r.length) box.append(h('div', { class: 'sec-h', text: 'Recent' }));
+  for (const src of r) box.append(h('button', { type: 'button', text: src, title: src, onclick: () => { $('#openInput').value = src; openRepo(src); } }));
+}
+
+async function openRepo(source, deep) {
+  const btn = $('#openBtn');
+  btn.disabled = true; btn.textContent = 'Opening...';
+  $('#openErr').hidden = true;
+  try {
+    const info = await api('/api/repos/open', { method: 'POST', body: { source } });
+    remember(source);
+    S.repo = info; S.R = '/api/repos/' + info.id;
+    S.cur = null; S.sel = null; S.hl = null; S.files = []; S.fileMap = new Map(); S.open = new Set(); S.treeQuery = ''; S.lastPath = ''; S.lastIndex = null; S.tree = null;
+    S.chat = { history: [], busy: false, abort: null, focus: null };
+    renderFocus();
+    showWorkspace();
+    $('#repoChip').replaceChildren(h('b', { text: info.name }));
+    $('#repoChip').title = info.root;
+    $('#chatRepo').textContent = info.name;
+    renderHookButton();
+    clear($('#msgs'));
+    resetViews();
+    if (!info.head) { showNoCommits(); return; }
+    await loadCommits();
+    S.head = info.head;
+    S.followHead = true;
+    await setRev(info.head.sha, { deep });
+    startPolling();
+  } catch (e) {
+    showWelcome(e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = 'Open';
+  }
+}
+
+function showNoCommits() {
+  $('#placeholder').hidden = false;
+  $('#placeholder').textContent = 'This repository has no commits yet. Make a commit, then reopen it.';
+  $('#fileTree').replaceChildren(h('div', { class: 'empty', text: 'No commits yet.' }));
+}
+function resetViews() {
+  $('#fhead').hidden = true; $('#work').hidden = true; $('#detail').hidden = true;
+  $('#placeholder').hidden = false; $('#placeholder').textContent = 'Pick a file on the left.';
+  clear($('#fileTree')); clear($('#symList')); clear($('#histList'));
+  $('#revSel').replaceChildren(); $('#status').hidden = true;
+  setBanner('');
+  renderChat();
+}
+
+async function loadCommits() {
+  S.commits = await api(S.R + '/commits?limit=60');
+  renderRevSelect();
+  renderHistory();
+}
+
+function renderRevSelect() {
+  const sel = $('#revSel');
+  sel.replaceChildren(...S.commits.map(c => h('option', { value: c.sha, text: (c.indexed ? '✓ ' : '• ') + c.short + '  ' + c.subject })));
+  if (S.rev) sel.value = S.rev;
+}
+
+/* ------------------------------------------------------------------ choosing a commit */
+async function setRev(sha, opts) {
+  const o = opts || {};
+  S.rev = sha;
+  S.followHead = !!(S.head && sha === S.head.sha);
+  $('#revSel').value = sha;
+  S.cur = null; S.sel = null; S.hl = null;
+  $('#fhead').hidden = true; $('#work').hidden = true; $('#detail').hidden = true;
+  $('#placeholder').hidden = false;
+  if (!isIndexed(sha)) {
+    S.files = []; S.tree = null; S.fileMap = new Map(); renderTree();
+    $('#placeholder').replaceChildren(h('div', null,
+      h('p', null, h('span', { class: 'spin' }), ' Indexing ' + short(sha) + '...'),
+      h('p', { class: 'muted', text: 'Only files whose content has not been parsed before are parsed.' })));
+    renderChat();
+    await indexRev(sha);        // opening a commit indexes it; for a new commit this is the whole point
+    if (S.rev !== sha) return;  // the user moved on
+    if (!isIndexed(sha)) {
+      $('#placeholder').replaceChildren(h('div', null, h('p', { text: 'Commit ' + short(sha) + ' could not be indexed.' }),
+        h('button', { class: 'btn hot', text: 'Try again', onclick: () => setRev(sha) })));
+      return;
+    }
+  }
+  await loadTree();
+  if (S.rev !== sha) return;
+  $('#placeholder').textContent = 'Pick a file on the left.';
+  renderStatus();
+  renderHistory();
+  renderChat();
+  const deep = o.deep || {};
+  const wanted = deep.file && S.fileMap.has(deep.file) ? deep.file : S.lastPath && S.fileMap.has(S.lastPath) ? S.lastPath : pickFirstFile();
+  if (wanted) openFile(wanted, { line: deep.line || 0 });
+}
+
+function pickFirstFile() {
+  if (!S.files.length) return null;
+  const top = S.files.filter(f => f.path.indexOf('/') < 0);
+  return (top[0] || S.files[0]).path;
+}
+
+async function loadTree() {
+  const t = await api(S.R + '/tree?rev=' + enc(S.rev));
+  S.files = t.files;
+  S.fileMap = new Map(t.files.map(f => [f.path, f.lang]));
+  S.tree = buildTree(S.files);
+  renderTree();
+}
+
+async function indexRev(sha) {
+  setBanner('');
+  $('#status').hidden = false;
+  $('#status').replaceChildren(h('span', { class: 'spin' }), ' Indexing ' + short(sha) + '...');
+  $('#revSel').disabled = true;
+  try {
+    const r = await api(S.R + '/index', { method: 'POST', body: { rev: sha } });
+    S.lastIndex = r;
+    await loadCommits();
+    return r;
+  } catch (e) {
+    setBanner('Indexing failed: ' + e.message, 'err');
+  } finally {
+    $('#revSel').disabled = false;
+    renderStatus();
+  }
+}
+
+function renderStatus() {
+  const st = $('#status');
+  st.hidden = false;
+  clear(st);
+  const idx = isIndexed(S.rev);
+  const r = S.lastIndex && S.lastIndex.commit === S.rev && !S.lastIndex.alreadyIndexed ? S.lastIndex : null;
+  if (!idx) { st.append(h('span', { class: 'pill cold', text: 'not indexed' })); return; }
+  if (r) {
+    st.append(h('span', { class: 'pill hot', text: 'parsed ' + r.parsed }), h('span', { class: 'pill cold', text: 'reused ' + r.reused }),
+      h('span', { text: r.files + ' files · ' + Math.round(r.ms) + ' ms' }));
+  } else {
+    st.append(h('span', { class: 'pill ok', text: 'indexed' }), h('span', { text: S.files.length + ' files' }));
+  }
+}
+
+/* ------------------------------------------------------------------ file tree */
+function buildTree(files) {
+  const root = { name: '', path: '', dirs: new Map(), files: [] };
+  for (const f of files) {
+    const parts = f.path.split('/');
+    let d = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      let n = d.dirs.get(parts[i]);
+      if (!n) { n = { name: parts[i], path: parts.slice(0, i + 1).join('/') + '/', dirs: new Map(), files: [] }; d.dirs.set(parts[i], n); }
+      d = n;
+    }
+    d.files.push({ name: parts[parts.length - 1], path: f.path, lang: f.lang });
+  }
+  return root;
+}
+function countFiles(d) {
+  if (d._n == null) { d._n = d.files.length; for (const c of d.dirs.values()) d._n += countFiles(c); }
+  return d._n;
+}
+function fileRow(f, label) {
+  return h('button', { class: 'tr' + (S.cur && S.cur.path === f.path ? ' active' : ''), title: f.path, onclick: () => openFile(f.path) },
+    h('span', { class: 'tg' }), h('span', { class: 'dot ' + f.lang }), label || h('span', { class: 'nm', text: f.name }));
+}
+function dirList(d) {
+  const ul = h('ul', { class: 'tree' });
+  const dirs = [...d.dirs.values()].sort((a, b) => a.name.localeCompare(b.name));
+  for (const sub of dirs) {
+    const open = S.open.has(sub.path);
+    const li = h('li');
+    li.append(h('button', { class: 'tr', onclick: () => { open ? S.open.delete(sub.path) : S.open.add(sub.path); renderTree(); } },
+      h('span', { class: 'tg', text: open ? '▾' : '▸' }), h('span', { class: 'nm', text: sub.name + '/' }), h('span', { class: 'ct', text: countFiles(sub) })));
+    if (open) li.append(dirList(sub));
+    ul.append(li);
+  }
+  for (const f of [...d.files].sort((a, b) => a.name.localeCompare(b.name))) ul.append(h('li', null, fileRow(f)));
+  return ul;
+}
+function renderTree() {
+  const box = $('#fileTree');
+  clear(box);
+  if (!S.tree) { box.append(h('div', { class: 'empty', text: 'Nothing indexed yet.' })); return; }
+  const q = S.treeQuery.trim().toLowerCase();
+  if (q) {
+    const hits = S.files.filter(f => f.path.toLowerCase().includes(q));
+    if (!hits.length) { box.append(h('div', { class: 'empty', text: 'No file matches.' })); return; }
+    const ul = h('ul', { class: 'tree flat' });
+    for (const f of hits.slice(0, 300)) {
+      const i = f.path.lastIndexOf('/');
+      ul.append(h('li', null, fileRow(f, h('span', { class: 'nm' }, h('span', { class: 'dir', text: i >= 0 ? f.path.slice(0, i + 1) : '' }), f.path.slice(i + 1)))));
+    }
+    box.append(ul);
+    if (hits.length > 300) box.append(h('div', { class: 'empty', text: (hits.length - 300) + ' more; narrow the filter.' }));
+    return;
+  }
+  if (!S.files.length) { box.append(h('div', { class: 'empty', text: 'No Python or C/C++ files at this commit.' })); return; }
+  box.append(dirList(S.tree));
+}
+function revealPath(path) {
+  const parts = path.split('/');
+  for (let i = 1; i < parts.length; i++) S.open.add(parts.slice(0, i).join('/') + '/');
+}
+
+/* ------------------------------------------------------------------ opening a file */
+function parseAst(doc) {
+  const nodes = [];
+  (function walk(n, parent, depth) {
+    n.id = nodes.length; n.parent = parent; n.depth = depth;
+    nodes.push(n);
+    if (n.c) for (const k of n.c) walk(k, n, depth + 1);
+  })(doc.root, null, 0);
+  return nodes;
+}
+
+async function openFile(path, o) {
+  o = o || {};
+  if (S.cur && S.cur.path === path && S.cur.rev === S.rev && !o.force) {   // already open: just move
+    revealPath(path);
+    if (o.line) goToLine(o.line);
+    return;
+  }
+  const seq = ++S.openSeq;
+  S.lastPath = path;
+  revealPath(path);
+  $('#placeholder').hidden = true;
+  $('#fhead').hidden = false; $('#work').hidden = false;
+  $('#fpath').textContent = path;
+  $('#fbadges').replaceChildren(h('span', { class: 'spin' }));
+  if (matchMedia('(max-width: 900px)').matches) setView('code');
+  try {
+    const [file, astText] = await Promise.all([
+      api(S.R + '/file?rev=' + enc(S.rev) + '&path=' + enc(path)),
+      api(S.R + '/ast?rev=' + enc(S.rev) + '&path=' + enc(path), { raw: true }),
+    ]);
+    if (seq !== S.openSeq) return;
+    const doc = JSON.parse(astText);
+    const bytes = utf8.encode(file.source);
+    const lineStarts = [0];
+    for (let i = 0; i < bytes.length; i++) if (bytes[i] === 10) lineStarts.push(i + 1);
+    S.cur = { path, rev: S.rev, lang: file.lang, size: file.size, source: file.source, truncated: file.truncated, bytes, lineStarts, doc,
+              nodes: doc.root ? parseAst(doc) : [], errors: [] };
+    S.cur.errors = S.cur.nodes.filter(n => n.err);
+    S.sel = null; S.hl = null;
+    renderTree();
+    renderFileHeader();
+    renderAst();
+    renderSource();
+    renderDetail();
+    loadFileSymbols(path);
+    if (o.line) goToLine(o.line);
+    else if (S.cur.nodes.length) { expandTo(2); }
+  } catch (e) {
+    if (seq !== S.openSeq) return;
+    $('#fbadges').replaceChildren(h('span', { class: 'pill bad', text: e.message }));
+    clear($('#ast')); clear($('#code'));
+  }
+}
+
+function renderFileHeader() {
+  const c = S.cur;
+  const b = $('#fbadges'); clear(b);
+  b.append(h('span', { class: 'pill dom', text: c.lang }), ' ', h('span', { class: 'muted', text: (c.size / 1024).toFixed(1) + ' KB · ' + c.nodes.length.toLocaleString() + ' nodes · ' + c.lineStarts.length + ' lines' }));
+  if (c.doc.error) b.append(' ', h('span', { class: 'pill bad', text: 'syntax errors: ' + c.errors.length }));
+  if (c.doc.skipped) b.append(' ', h('span', { class: 'pill cold', text: 'not parsed: ' + c.doc.skipped }));
+  $('#btnErr').hidden = !c.errors.length;
+}
+
+/* ------------------------------------------------------------------ AST outline */
+function rangeLabel(n) {
+  const a = lineOf(n.s), b = lineOf(Math.max(n.e - 1, n.s));
+  return 'L' + a + (b > a ? '–' + b : '');
+}
+function lineOf(byte) {
+  const ls = S.cur.lineStarts;
+  let lo = 0, hi = ls.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (ls[mid] <= byte) lo = mid + 1; else hi = mid; }
+  return lo;
+}
+function nodeRow(n) {
+  const kids = n.c ? n.c.length : 0;
+  const row = h('div', { class: 'nr' + (n.err ? ' err' : ''), role: 'treeitem', tabindex: '-1', dataset: { id: n.id } },
+    h('span', { class: 'tg', text: kids ? (n.open ? '▾' : '▸') : '' }),
+    n.f ? h('span', { class: 'f', text: n.f + ':' }) : null,
+    h('span', { class: 't', text: n.t }),
+    n.x != null && !kids ? h('span', { class: 'x', text: JSON.stringify(n.x.length > 60 ? n.x.slice(0, 60) + '…' : n.x) }) : null,
+    kids ? h('span', { class: 'nc', text: '(' + kids + ')' }) : null,
+    h('span', { class: 'r', text: rangeLabel(n) }));
+  row.addEventListener('click', ev => {
+    if (kids && ev.target.classList.contains('tg')) { toggleNode(n); return; }
+    selectNode(n, { scrollAst: false, scrollSrc: true });
+  });
+  row.addEventListener('dblclick', () => { if (kids) toggleNode(n); });
+  row.addEventListener('keydown', ev => astKey(ev, n));
+  return row;
+}
+function nodeEl(n) {
+  const wrap = h('div', { class: 'nw' });
+  const row = nodeRow(n);
+  const kids = h('div', { class: 'nk' });
+  kids.hidden = !n.open;
+  wrap.append(row, kids);
+  n.el = wrap; n.rowEl = row; n.kidsEl = kids; n.rendered = false;
+  if (n.open) fillKids(n);
+  return wrap;
+}
+function fillKids(n, upto) {
+  if (!n.c) return;
+  const limit = upto || 150;
+  const from = n.rendered || 0;
+  const slice = n.c.slice(from, limit);
+  const old = n.kidsEl.querySelector(':scope > .more');
+  if (old) old.remove();
+  for (const k of slice) n.kidsEl.append(nodeEl(k));
+  n.rendered = from + slice.length;
+  if (n.rendered < n.c.length) {
+    n.kidsEl.append(h('div', { class: 'more' }, h('button', { class: 'btn small', text: 'Show ' + Math.min(150, n.c.length - n.rendered) + ' more of ' + (n.c.length - n.rendered), onclick: () => fillKids(n, n.rendered + 150) })));
+  }
+}
+function setOpen(n, open) {
+  if (!n.c) return;
+  n.open = open;
+  n.kidsEl.hidden = !open;
+  n.rowEl.querySelector('.tg').textContent = open ? '▾' : '▸';
+  if (open && !n.rendered) fillKids(n);
+}
+function toggleNode(n) { setOpen(n, !n.open); }
+function renderAst() {
+  const box = $('#ast'); clear(box);
+  const c = S.cur;
+  if (!c.nodes.length) { box.append(h('div', { class: 'empty', text: c.doc.skipped ? 'This file was not parsed (' + c.doc.skipped + ').' : 'No syntax tree.' })); return; }
+  const root = c.nodes[0];
+  root.open = true;
+  box.append(nodeEl(root));
+}
+function expandTo(depth) {
+  const c = S.cur; if (!c || !c.nodes.length) return;
+  let budget = 4000;   // keep very large trees responsive
+  (function walk(n) {
+    if (!n.c) return;
+    const want = n.depth < depth;
+    if (want && budget-- > 0) { setOpen(n, true); for (const k of n.c.slice(0, 150)) walk(k); }
+    else if (!want && n.open && depth < 99) setOpen(n, false);
+  })(c.nodes[0]);
+}
+function revealNode(n) {
+  const chain = [];
+  for (let p = n; p; p = p.parent) chain.unshift(p);   // root ... n
+  for (let i = 0; i < chain.length - 1; i++) {
+    const p = chain[i], next = chain[i + 1];
+    setOpen(p, true);                                  // creates the first 150 children if needed
+    const need = p.c.indexOf(next) + 1;
+    if (p.rendered < need) fillKids(p, need + 20);     // the target may sit further down the list
+  }
+}
+function astKey(ev, n) {
+  const rows = [...document.querySelectorAll('#ast .nr')].filter(r => r.offsetParent !== null);
+  const i = rows.indexOf(ev.currentTarget);
+  if (ev.key === 'ArrowDown' && rows[i + 1]) { rows[i + 1].focus(); ev.preventDefault(); }
+  else if (ev.key === 'ArrowUp' && rows[i - 1]) { rows[i - 1].focus(); ev.preventDefault(); }
+  else if (ev.key === 'ArrowRight' && n.c) { setOpen(n, true); ev.preventDefault(); }
+  else if (ev.key === 'ArrowLeft') { if (n.open) setOpen(n, false); else if (n.parent) n.parent.rowEl.focus(); ev.preventDefault(); }
+  else if (ev.key === 'Enter' || ev.key === ' ') { selectNode(n, { scrollSrc: true }); ev.preventDefault(); }
+}
+
+function selectNode(n, o) {
+  o = o || {};
+  if (S.sel && S.sel.rowEl) S.sel.rowEl.classList.remove('sel');
+  S.sel = n;
+  revealNode(n);
+  if (n.rowEl) {
+    n.rowEl.classList.add('sel');
+    if (o.scrollAst !== false) n.rowEl.scrollIntoView({ block: 'nearest' });
+    if (o.focus) n.rowEl.focus({ preventScroll: true });
+  }
+  S.hl = { s: n.s, e: n.e };
+  renderSource(o.scrollSrc !== false);
+  renderDetail();
+}
+
+/* ------------------------------------------------------------------ source pane */
+function renderSource(scroll) {
+  const c = S.cur;
+  const code = $('#code'), gut = $('#gut');
+  if (!c) return;
+  if (gut.dataset.path !== c.path + '@' + S.rev) {
+    gut.textContent = Array.from({ length: c.lineStarts.length }, (_, i) => i + 1).join('\n');
+    gut.dataset.path = c.path + '@' + S.rev;
+  }
+  $('#srcNote').textContent = c.truncated ? 'file is larger than 2 MB; source not shown' : '';
+  code.textContent = '';
+  const hl = S.hl;
+  if (c.truncated) return;
+  if (!hl || hl.e <= hl.s) {
+    code.append(document.createTextNode(c.source));
+    return;
+  }
+  const pre = utf8d.decode(c.bytes.subarray(0, hl.s)), mid = utf8d.decode(c.bytes.subarray(hl.s, hl.e)), post = utf8d.decode(c.bytes.subarray(hl.e));
+  const mark = h('mark', { text: mid });
+  code.append(document.createTextNode(pre), mark, document.createTextNode(post));
+  if (scroll) mark.scrollIntoView({ block: 'center', inline: 'nearest' });
+}
+
+// A click in the source selects the smallest syntax node that covers that spot.
+function deepestAt(byte) {
+  let n = S.cur.nodes[0];
+  while (n && n.c) {
+    const k = n.c.find(k => k.s <= byte && byte < k.e);
+    if (!k) break;
+    n = k;
+  }
+  return n;
+}
+function codeClick() {
+  const c = S.cur, sel = getSelection();
+  if (!c || !c.nodes.length || !sel || !sel.rangeCount || !sel.isCollapsed) return;
+  const code = $('#code');
+  if (!code.contains(sel.anchorNode)) return;
+  const r = document.createRange();
+  r.setStart(code, 0); r.setEnd(sel.anchorNode, sel.anchorOffset);
+  const byte = utf8.encode(c.source.slice(0, r.toString().length)).length;
+  const n = deepestAt(byte);
+  if (n) selectNode(n, { scrollSrc: false, scrollAst: true });
+}
+function goToLine(line) {
+  const c = S.cur; if (!c) return;
+  line = Math.max(1, Math.min(line, c.lineStarts.length));
+  const s = c.lineStarts[line - 1];
+  let e = line < c.lineStarts.length ? c.lineStarts[line] - 1 : c.bytes.length;
+  if (e < s) e = s;
+  let first = s;
+  while (first < e && (c.bytes[first] === 32 || c.bytes[first] === 9)) first++;
+  const n = c.nodes.length ? deepestAt(first) : null;
+  if (n) { selectNode(n, { scrollSrc: false, scrollAst: true }); }
+  S.hl = { s, e: Math.max(e, s + 1) };
+  renderSource(true);
+}
+
+/* ------------------------------------------------------------------ node details */
+function renderDetail() {
+  const box = $('#detail'), c = S.cur;
+  box.hidden = !c;
+  if (!c) return;
+  clear(box);
+  const n = S.sel;
+  if (!n) {
+    box.append(h('div', { class: 'muted', text: 'Click a node in the tree, or click anywhere in the source, to see how the two line up.' }));
+    return;
+  }
+  const chain = [];
+  for (let p = n; p; p = p.parent) chain.unshift(p);
+  const crumbs = h('div', { class: 'crumbs' });
+  chain.forEach((p, i) => {
+    if (i) crumbs.append(h('span', { text: '›' }));
+    crumbs.append(h('button', { text: p.t, title: rangeLabel(p), onclick: () => selectNode(p, { scrollSrc: true, scrollAst: true }) }));
+  });
+  const a = lineOf(n.s), b = lineOf(Math.max(n.e - 1, n.s));
+  const col = byte => byte - c.lineStarts[lineOf(byte) - 1] + 1;
+  box.append(crumbs, h('div', { class: 'kv' },
+    h('span', null, 'type ', h('b', { text: n.t })),
+    n.f ? h('span', null, 'field ', h('b', { text: n.f })) : null,
+    h('span', null, 'lines ', h('b', { text: a + ':' + col(n.s) + ' – ' + b + ':' + col(Math.max(n.e - 1, n.s)) })),
+    h('span', null, 'bytes ', h('b', { text: n.s + '–' + n.e })),
+    h('span', null, 'children ', h('b', { text: String(n.c ? n.c.length : 0) })),
+    n.err ? h('span', { class: 'pill bad', text: 'syntax error' }) : null,
+    h('button', { class: 'btn small', text: 'Ask the bot about this', onclick: () => askAbout(n, a, b) }),
+    enclosingDef(a) ? h('button', { class: 'btn small', text: 'History of ' + enclosingDef(a).n, title: 'Commits that changed it',
+      onclick: () => { const d = enclosingDef(a); showSymHistory(c.path, d.q || d.n, d.q || d.n); } }) : null));
+}
+// The innermost function, class or field of the open file that contains a line.
+function enclosingDef(line) {
+  const syms = (S.cur && S.cur.symbols) || [];
+  let best = null;
+  for (const s of syms) {
+    if (s.l <= line && line <= s.el && (!best || s.el - s.l <= best.el - best.l)) best = s;
+  }
+  return best;
+}
+function askAbout(n, a, b) {
+  if (matchMedia('(max-width: 900px)').matches) setView('chat');
+  setFocus({ path: S.cur.path, start_line: a, end_line: b });   // the bot gets this code attached to the question
+  const t = $('#chatIn');
+  t.value = 'What does this ' + n.t + ' do (' + S.cur.path + ':' + a + (b > a ? '-' + b : '') + ')? Where is it used?';
+  t.focus();
+}
+
+/* The code the next question is about: sent with it, so the context pack starts there. */
+function setFocus(f) { S.chat.focus = f; renderFocus(); }
+function renderFocus() {
+  const bar = $('#focusBar'), f = S.chat.focus;
+  clear(bar);
+  bar.hidden = !f;
+  if (!f) return;
+  const where = f.path + (f.start_line ? ':' + f.start_line + (f.end_line > f.start_line ? '-' + f.end_line : '') : '');
+  bar.append(h('span', { text: 'About:' }), h('span', { class: 'chip mono', title: 'This code is attached to your next question', text: where }),
+    h('button', { type: 'button', title: 'Do not attach it', 'aria-label': 'Remove focus', text: '×', onclick: () => setFocus(null) }));
+}
+
+/* ------------------------------------------------------------------ symbols */
+const KIND_CLASS = { function: 'fn', method: 'fn', class: 'ty', struct: 'ty', union: 'ty', enum: 'ty', namespace: 'ty', prototype: 'decl', method_decl: 'decl' };
+function kindPill(k) { return h('span', { class: 'kind ' + (KIND_CLASS[k] || ''), text: k }); }
+function symRow(path, name, kind, line, sub) {
+  return h('button', { class: 'li', onclick: () => openFile(path, { line }) },
+    h('span', { class: 'l1' }, kindPill(kind), h('span', { class: 'sym', text: name })),
+    h('span', { class: 'l2', text: sub || (path + ':' + line) }));
+}
+let symTimer = 0;
+async function runSymbolSearch() {
+  const q = $('#symQ').value.trim(), kind = $('#symKind').value;
+  const box = $('#symList'); clear(box);
+  if (!isIndexed(S.rev)) { box.append(h('div', { class: 'empty', text: 'Index this commit first.' })); return; }
+  if (!q && !kind) { await renderFileSymbols(box); return; }
+  try {
+    const r = await api(S.R + '/symbols?rev=' + enc(S.rev) + '&q=' + enc(q) + '&kind=' + enc(kind) + '&limit=100');
+    clear(box);
+    box.append(h('div', { class: 'sec-h', text: r.total + ' match' + (r.total === 1 ? '' : 'es') + (r.results.length < r.total ? ' (first ' + r.results.length + ')' : '') }));
+    const list = h('div', { class: 'list' });
+    for (const m of r.results) list.append(symRow(m.path, m.name, m.kind, m.line));
+    box.append(list);
+  } catch (e) { clear(box); box.append(h('div', { class: 'empty', text: e.message })); }
+}
+async function renderFileSymbols(box) {
+  box.append(h('div', { class: 'empty', text: 'Type a name to search the whole repository.' }));
+  if (!S.cur) return;
+  const symbols = S.cur.symbols || [];
+  if (!symbols.length) return;
+  box.append(h('div', { class: 'sec-h', text: 'In ' + S.cur.path.split('/').pop() }));
+  const list = h('div', { class: 'list' });
+  for (const s of symbols) list.append(symRow(S.cur.path, s.n, s.k, s.l, 'line ' + s.l + (s.el > s.l ? '–' + s.el : '')));
+  box.append(list);
+}
+async function loadFileSymbols(path) {
+  try {
+    const r = await api(S.R + '/symbols?rev=' + enc(S.rev) + '&path=' + enc(path));
+    if (S.cur && S.cur.path === path) { S.cur.symbols = r.symbols; S.cur.imports = r.imports; renderDetail(); }
+    if ($('#tabSyms').getAttribute('aria-selected') === 'true' && !$('#symQ').value && !$('#symKind').value) runSymbolSearch();
+  } catch (e) { /* the outline just stays empty */ }
+}
+
+/* ------------------------------------------------------------------ history */
+function renderHistory() {
+  const box = $('#histList'); clear(box);
+  box.append(h('div', { id: 'symHist' }));
+  if (S.symHist) renderSymHistory();
+  if (!S.commits.length) { box.append(h('div', { class: 'empty', text: 'No commits.' })); return; }
+  const list = h('div', { class: 'list' });
+  for (const c of S.commits) {
+    list.append(h('button', { class: 'li commit' + (c.sha === S.rev ? ' active' : ''), onclick: () => setRev(c.sha) },
+      h('span', { class: 'l1' }, h('span', { class: 'sym', text: c.short }), h('span', { class: 'pill ' + (c.indexed ? 'ok' : 'cold'), text: c.indexed ? 'indexed' : 'not indexed' }),
+        S.head && c.sha === S.head.sha ? h('span', { class: 'pill dom', text: 'HEAD' }) : null),
+      h('span', { class: 'l2', text: c.subject }),
+      h('span', { class: 'l2', text: c.author + ' · ' + ago(c.date) })));
+  }
+  box.append(list);
+  box.append(h('div', { class: 'sec-h', text: 'Changes in the selected commit' }));
+  const ch = h('div', { class: 'list', id: 'changeList' });
+  box.append(ch);
+  loadChanges(ch);
+}
+// The commits that changed one definition (from the detail bar's "History of ..." button).
+async function showSymHistory(path, name, label) {
+  S.symHist = { path, name, label, data: null, error: '' };
+  setSideTab('hist');
+  if (matchMedia('(max-width: 900px)').matches) setView('files');
+  try {
+    S.symHist.data = await api(S.R + '/history?rev=' + enc(S.rev) + '&path=' + enc(path) + '&name=' + enc(name));
+  } catch (e) { S.symHist.error = e.message; }
+  renderSymHistory();
+}
+function renderSymHistory() {
+  const slot = $('#symHist'); if (!slot) return;
+  clear(slot);
+  const st = S.symHist; if (!st) return;
+  const box = h('div', { class: 'hist' }, h('div', { class: 'head' }, h('span', { text: 'History of ' + st.label }), h('span', { class: 'spacer', style: 'flex:1' }),
+    h('button', { class: 'btn small', text: 'Close', onclick: () => { S.symHist = null; clear(slot); } })));
+  if (st.error) box.append(h('div', { class: 'empty', text: st.error }));
+  else if (!st.data) box.append(h('div', { class: 'empty' }, h('span', { class: 'spin' }), ' Reading the history...'));
+  else if (!st.data.events.length) box.append(h('div', { class: 'empty', text: 'No change found in the recent history of the file.' }));
+  else {
+    for (const e of st.data.events) {
+      box.append(h('button', { class: 'li commit', title: 'Show this commit', onclick: async () => { await setRev(e.commit); if (S.fileMap.has(e.path) && e.line) openFile(e.path, { line: e.line }); } },
+        h('span', { class: 'l1' }, h('span', { class: 'sym', text: e.short }), h('span', { class: 'kind ch-' + e.change, text: e.change })),
+        h('span', { class: 'l2', text: e.subject }), h('span', { class: 'l2', text: e.author + ' · ' + ago(e.date) })));
+      if (e.diff) box.append(h('details', { style: 'margin:0 8px 4px' }, h('summary', { class: 'muted', style: 'cursor:pointer;font-size:12px', text: 'changed lines' }), h('pre', { text: e.diff })));
+    }
+  }
+  slot.append(box);
+}
+
+async function loadChanges(box) {
+  if (!S.rev) return;
+  try {
+    const r = await api(S.R + '/changes?rev=' + enc(S.rev));
+    if (!r.files.length) { box.append(h('div', { class: 'empty', text: 'No file changes (a merge, perhaps).' })); return; }
+    for (const f of r.files) {
+      const indexed = S.fileMap.has(f.path) && f.status[0] !== 'D';
+      box.append(h('button', { class: 'li', disabled: !indexed, title: indexed ? 'Open ' + f.path : 'Not an indexed file', onclick: () => indexed && openFile(f.path) },
+        h('span', { class: 'l1' }, h('span', { class: 'kind', text: f.status[0] }), h('span', { class: 'sym', text: f.path }))));
+      if (f.symbols && f.symbols.length) {
+        // What the commit did, definition by definition.
+        const list = h('div', { class: 'chg' });
+        for (const s of f.symbols) {
+          const can = indexed && s.change !== 'removed';
+          list.append(h('button', { class: 'row', disabled: !can, title: s.from ? 'from ' + s.from : s.kind,
+            onclick: () => can && openFile(f.path, { line: s.line }) },
+            h('span', { class: 'kind ch-' + s.change, text: s.change }), h('span', { class: 'q', text: s.kind + ' ' + s.q })));
+          if (s.diff) list.append(h('details', null, h('summary', { text: 'changed lines' }), h('pre', { text: s.diff })));
+        }
+        box.append(list);
+      }
+    }
+  } catch (e) { box.append(h('div', { class: 'empty', text: e.message })); }
+}
+
+/* ------------------------------------------------------------------ new commits and hooks */
+function startPolling() {
+  clearInterval(S.poll);
+  S.poll = setInterval(checkHead, 4000);
+}
+// Checks pause while the page is hidden (another window on top, another tab); catch up as soon as it shows.
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.repo) checkHead(); });
+async function checkHead() {
+  if (document.hidden || !S.repo) return;
+  try {
+    const head = await api(S.R + '/head');
+    if (!S.head || head.sha === S.head.sha) {
+      if (S.head && head.indexed && !S.head.indexed) { S.head = head; await loadCommits(); }
+      return;
+    }
+    const wasFollowing = S.followHead;
+    S.head = head;
+    await loadCommits();
+    const info = await api(S.R + '/info');
+    if (head.indexed && wasFollowing) {
+      const u = info.lastUpdate && info.lastUpdate.commit === head.sha ? info.lastUpdate : null;
+      toast('New commit ' + head.short + ' was indexed' + (u ? ': parsed ' + u.parsed + ', reused ' + u.reused + ' (' + Math.round(u.ms) + ' ms)' : '') + '. Showing it.', 8000);
+      S.lastIndex = u ? { commit: u.commit, files: u.files, parsed: u.parsed, reused: u.reused, ms: u.ms } : null;
+      await setRev(head.sha);
+    } else if (head.indexed) {
+      setBanner('New commit ' + head.short + ' (' + head.subject + ') is indexed.', null,
+        [h('button', { class: 'btn small', text: 'Show it', onclick: () => { setBanner(''); setRev(head.sha); } })]);
+    } else {
+      setBanner('New commit ' + head.short + ' (' + head.subject + ') is not indexed yet.', null,
+        [h('button', { class: 'btn small hot', text: 'Index it', onclick: async () => { setBanner(''); await setRev(head.sha); } })]);
+    }
+  } catch (e) { /* the server may be restarting; try again next tick */ }
+}
+
+function renderHookButton() {
+  const b = $('#btnHook');
+  b.textContent = S.repo.hooks ? 'Auto-index: on' : 'Auto-index on commit';
+  b.disabled = !!S.repo.hooks;
+  b.title = S.repo.hooks ? 'Git hooks are installed: every commit, merge and amend is indexed automatically.' : 'Install git hooks so every commit is indexed automatically';
+}
+function askHook() {
+  const box = $('#hookConfirm'); clear(box);
+  box.hidden = false;
+  box.append(h('span', { class: 'muted', text: 'Add 3 small scripts to ' + S.repo.root + '/.git/hooks?' }),
+    h('button', { class: 'btn small primary', text: 'Install', onclick: async () => {
+      try { await api(S.R + '/hooks', { method: 'POST', body: {} }); S.repo.hooks = true; renderHookButton(); toast('Hooks installed. Commits in this repository are indexed automatically now.'); }
+      catch (e) { setBanner('Could not install hooks: ' + e.message, 'err'); }
+      box.hidden = true;
+    } }),
+    h('button', { class: 'btn small', text: 'Cancel', onclick: () => { box.hidden = true; } }));
+}
+
+/* ------------------------------------------------------------------ the bot */
+function mdInline(t) {
+  let s = esc(t);
+  s = s.replace(/`([^`]+)`/g, (m, c) => '<code>' + c + '</code>');
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  // path:line citations become links when the path is an indexed file
+  s = s.replace(/([A-Za-z0-9_.\/+-]+\.[A-Za-z0-9]+):(\d+)(?:[-–](\d+))?/g, (m, p, l) => S.fileMap.has(p)
+    ? '<a href="#" class="cite" data-path="' + p + '" data-line="' + l + '">' + m + '</a>' : m);
+  return s;
+}
+function md(src) {
+  const out = [], lines = src.replace(/\r/g, '').split('\n');
+  let i = 0;
+  const isBlock = ln => /^```/.test(ln) || /^\s*[-*] /.test(ln) || /^\s*\d+[.)] /.test(ln) || /^#{1,4}\s/.test(ln);
+  while (i < lines.length) {
+    const ln = lines[i];
+    if (/^```/.test(ln)) {
+      const buf = []; i++;
+      while (i < lines.length && !/^```\s*$/.test(lines[i])) { buf.push(lines[i]); i++; }
+      i++;
+      out.push('<pre class="code-block"><code>' + esc(buf.join('\n')) + '</code></pre>');
+    } else if (/^\s*[-*] /.test(ln)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*] /.test(lines[i])) { items.push('<li>' + mdInline(lines[i].replace(/^\s*[-*] /, '')) + '</li>'); i++; }
+      out.push('<ul>' + items.join('') + '</ul>');
+    } else if (/^\s*\d+[.)] /.test(ln)) {
+      const items = [];
+      while (i < lines.length && /^\s*\d+[.)] /.test(lines[i])) { items.push('<li>' + mdInline(lines[i].replace(/^\s*\d+[.)] /, '')) + '</li>'); i++; }
+      out.push('<ol>' + items.join('') + '</ol>');
+    } else if (/^#{1,4}\s/.test(ln)) {
+      out.push('<p class="h">' + mdInline(ln.replace(/^#{1,4}\s+/, '')) + '</p>'); i++;
+    } else if (!ln.trim()) {
+      i++;
+    } else {
+      const buf = [ln]; i++;
+      while (i < lines.length && lines[i].trim() && !isBlock(lines[i])) { buf.push(lines[i]); i++; }
+      out.push('<p>' + mdInline(buf.join(' ')) + '</p>');
+    }
+  }
+  return out.join('');
+}
+
+function renderChat() {
+  const enabled = S.config.botEnabled, indexed = isIndexed(S.rev);
+  $('#chatModel').hidden = !enabled; $('#chatModel').textContent = S.config.model;
+  const cm = S.config.context || {};
+  $('#chatModel').title = 'Model provider: ' + S.config.provider + (cm.mode ? ' · context: ' + cm.mode + (cm.mode !== 'tools' ? ' (' + cm.budget + ' tokens)' : '') : '');
+  const note = $('#chatNote');
+  note.hidden = !(enabled && S.config.note);
+  note.textContent = S.config.note || '';
+  const setup = $('#chatSetup');
+  clear(setup);
+  setup.hidden = enabled;
+  if (!enabled) {
+    setup.append(
+      S.config.botProblem ? h('div', { class: 'errbox', text: 'The bot is off: ' + S.config.botProblem }) : null,
+      h('div', { style: S.config.botProblem ? 'margin-top:8px' : null },
+        'The bot needs a model API key. The key stays on the server and is never sent to this page. Stop hxast, start it again, and paste the key when it asks, or start it with one of these:'),
+      h('div', { class: 'muted', style: 'margin-top:8px', text: 'Free: a Gemini key from Google AI Studio (no card needed)' }),
+      h('pre', { text: 'GEMINI_API_KEY=... hxast serve' }),
+      h('a', { href: 'https://aistudio.google.com/apikey', target: '_blank', rel: 'noopener noreferrer', text: 'Get a free Gemini key' }),
+      h('div', { class: 'muted', style: 'margin-top:10px', text: 'Or Claude (paid):' }),
+      h('pre', { text: 'ANTHROPIC_API_KEY=... hxast serve' }));
+  }
+  const can = enabled && indexed && !S.chat.busy;
+  $('#chatIn').disabled = !enabled || !indexed;
+  $('#chatSend').disabled = !can;
+  $('#chatIn').placeholder = !enabled ? 'The bot is off' : !indexed ? 'Index this commit to ask about it' : 'Ask about this repository...';
+  const box = $('#msgs');
+  if (!S.chat.history.length && !box.children.length) {
+    const cur = S.cur ? S.cur.path : null;
+    const q = ['What does this repository do?', 'Give me a tour of the main files.', 'What changed in the latest commit?'];
+    if (cur) q.push('Explain ' + cur + ' and how it fits in.');
+    box.append(h('div', { class: 'sugg', id: 'sugg' }, h('div', { class: 'muted', text: 'Try one of these, or ask your own:' }),
+      q.map(t => h('button', { type: 'button', text: t, onclick: () => { if (!$('#chatSend').disabled) sendChat(t); } }))));
+  }
+}
+function scrollMsgs() { const m = $('#msgs'); m.scrollTop = m.scrollHeight; }
+
+// What the context builder attached to the question: collapsed, one line per item, linked to the code.
+const SECTION_LABEL = { focus: 'about', related: 'related', uses: 'uses', used_by: 'used by', also: 'names' };
+function contextBox(ev) {
+  const items = ev.items || [];
+  const box = h('details', { class: 'ctx' });
+  box.append(h('summary', { text: items.length
+    ? 'Context sent: ' + items.length + ' item' + (items.length === 1 ? '' : 's') + ' · ' + (ev.tokens || 0).toLocaleString() + ' of ' + (ev.budget || 0).toLocaleString() + ' tokens'
+    : 'Context: nothing in the index matched; the bot will look things up' }));
+  if (items.length) {
+    const ul = h('ul');
+    for (const it of items) {
+      const where = it.path + (it.line ? ':' + it.line + (it.end_line > it.line ? '-' + it.end_line : '') : '');
+      const link = S.fileMap.has(it.path) && it.line
+        ? h('a', { href: '#', class: 'cite', dataset: { path: it.path, line: String(it.line) }, text: where })
+        : h('span', { class: 'mono', text: where });
+      ul.append(h('li', null, h('span', { class: 'lv', text: (SECTION_LABEL[it.section] || it.section) + ' · ' + it.level }),
+        it.name ? it.name + ' ' : '', link));
+    }
+    box.append(ul);
+  }
+  return box;
+}
+
+async function sendChat(text) {
+  text = (text || '').trim();
+  if (!text || S.chat.busy || !S.config.botEnabled || !isIndexed(S.rev)) return;
+  const sugg = $('#sugg'); if (sugg) sugg.remove();
+  const box = $('#msgs');
+  box.append(h('div', { class: 'msg user', text }));
+  S.chat.history.push({ role: 'user', content: text });
+  const turn = h('div', { class: 'msg bot' });
+  box.append(turn);
+  const status = h('div', { class: 'usage' }, h('span', { class: 'spin' }), ' Thinking...');
+  turn.append(status);
+  S.chat.busy = true; renderChat();
+  $('#chatStop').hidden = false; $('#chatSend').hidden = true;
+  const ctrl = new AbortController(); S.chat.abort = ctrl;
+  let answer = '', textEl = null, rawText = '';
+  const tools = new Map();
+  const place = el => { status.before(el); scrollMsgs(); };
+  const handle = ev => {
+    if (ev.type === 'text') {
+      answer += (answer ? '\n\n' : '') + ev.text;
+      textEl = h('div', { class: 'txt' }); textEl.innerHTML = md(ev.text); place(textEl);
+    } else if (ev.type === 'tool') {
+      const row = h('div', { class: 'tool' },
+        h('div', { class: 'th' }, h('span', { class: 'spin' }), h('span', { class: 'nm', text: ev.name }),
+          h('span', { class: 'ar', text: Object.entries(ev.input || {}).map(([k, v]) => k + '=' + JSON.stringify(v)).join('  ') })));
+      tools.set(ev.id, row); place(row);
+    } else if (ev.type === 'tool_result') {
+      const row = tools.get(ev.id);
+      if (row) {
+        row.querySelector('.spin')?.remove();
+        row.classList.toggle('bad', !ev.ok);
+        row.append(h('div', { class: 'sm', text: (ev.ok ? '' : 'failed: ') + ev.summary + (ev.chars ? '  (' + ev.chars + ' chars)' : '') }));
+      }
+    } else if (ev.type === 'context') {
+      place(contextBox(ev));
+    } else if (ev.type === 'notice') {
+      place(h('div', { class: 'note', text: ev.text }));
+    } else if (ev.type === 'error') {
+      place(h('div', { class: 'errbox', text: ev.message }));
+    } else if (ev.type === 'done') {
+      const u = ev.usage || {};
+      status.replaceChildren(document.createTextNode(ev.rounds + ' step' + (ev.rounds === 1 ? '' : 's') + ' · ' + (u.input_tokens || 0).toLocaleString() + ' tokens in, ' + (u.output_tokens || 0).toLocaleString() + ' out'));
+    }
+  };
+  const focus = S.chat.focus;
+  setFocus(null);   // a focus applies to one question
+  try {
+    const res = await fetch(S.R + '/chat', { method: 'POST', headers: { 'X-HX-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rev: S.rev, messages: S.chat.history, focus }), signal: ctrl.signal });
+    if (!res.ok) {
+      let msg = res.statusText;
+      try { msg = (await res.json()).error || msg; } catch (e) { /* keep status text */ }
+      throw new Error(msg);
+    }
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        if (line.trim()) { try { handle(JSON.parse(line)); } catch (e) { /* ignore a broken line */ } }
+      }
+    }
+  } catch (e) {
+    if (e.name === 'AbortError') place(h('div', { class: 'note', text: 'Stopped.' }));
+    else place(h('div', { class: 'errbox', text: e.message }));
+  } finally {
+    if (status.querySelector('.spin')) status.textContent = '';
+    for (const row of tools.values()) row.querySelector('.spin')?.remove();
+    if (answer) S.chat.history.push({ role: 'assistant', content: answer });
+    else S.chat.history.pop();   // nothing came back: let the user ask again cleanly
+    S.chat.busy = false; S.chat.abort = null;
+    $('#chatStop').hidden = true; $('#chatSend').hidden = false;
+    renderChat();
+    scrollMsgs();
+  }
+}
+
+/* ------------------------------------------------------------------ layout controls */
+function setView(v) {
+  $('#shell').dataset.view = v;
+  for (const b of document.querySelectorAll('#tabs button')) b.setAttribute('aria-selected', String(b.dataset.v === v));
+}
+function setSideTab(name) {
+  const tabs = { files: ['#tabFiles', '#pFiles'], syms: ['#tabSyms', '#pSyms'], hist: ['#tabHist', '#pHist'] };
+  for (const [k, [t, p]] of Object.entries(tabs)) {
+    $(t).setAttribute('aria-selected', String(k === name));
+    $(p).style.display = k === name ? 'flex' : 'none';
+  }
+  if (name === 'syms') runSymbolSearch();
+  if (name === 'hist') renderHistory();
+}
+function setMode(mode) {
+  $('#work').dataset.mode = mode;
+  for (const [id, m] of [['mSplit', 'split'], ['mAst', 'ast'], ['mSrc', 'src']]) $('#' + id).setAttribute('aria-pressed', String(m === mode));
+}
+
+/* ------------------------------------------------------------------ wiring */
+function wire() {
+  $('#openForm').addEventListener('submit', ev => { ev.preventDefault(); openRepo($('#openInput').value); });
+  $('#btnSwitch').addEventListener('click', () => showWelcome());
+  $('#revSel').addEventListener('change', ev => setRev(ev.target.value));
+  $('#btnHook').addEventListener('click', askHook);
+  $('#btnChat').addEventListener('click', () => {
+    const sh = $('#shell'), off = !sh.classList.contains('nochat');
+    sh.classList.toggle('nochat', off);
+    $('#chat').style.display = off ? 'none' : '';
+    $('#btnChat').setAttribute('aria-pressed', String(!off));
+  });
+  $('#tabFiles').addEventListener('click', () => setSideTab('files'));
+  $('#tabSyms').addEventListener('click', () => setSideTab('syms'));
+  $('#tabHist').addEventListener('click', () => setSideTab('hist'));
+  $('#fileQ').addEventListener('input', ev => { S.treeQuery = ev.target.value; renderTree(); });
+  $('#symQ').addEventListener('input', () => { clearTimeout(symTimer); symTimer = setTimeout(runSymbolSearch, 180); });
+  $('#symKind').addEventListener('change', runSymbolSearch);
+  $('#mSplit').addEventListener('click', () => setMode('split'));
+  $('#mAst').addEventListener('click', () => setMode('ast'));
+  $('#mSrc').addEventListener('click', () => setMode('src'));
+  $('#depthSel').addEventListener('change', ev => { const d = +ev.target.value; ev.target.value = ''; if (d) expandTo(d); });
+  $('#btnErr').addEventListener('click', () => {
+    const c = S.cur; if (!c || !c.errors.length) return;
+    const i = S.sel ? c.errors.findIndex(n => n.id > S.sel.id) : 0;
+    selectNode(c.errors[i < 0 ? 0 : i], { scrollSrc: true, scrollAst: true });
+  });
+  $('#code').addEventListener('mouseup', () => setTimeout(codeClick, 0));
+  $('#btnAsk').addEventListener('click', () => {
+    if (!S.cur) return;
+    if (matchMedia('(max-width: 900px)').matches) setView('chat');
+    setFocus({ path: S.cur.path });
+    $('#chatIn').value = 'Explain ' + S.cur.path + ' and how it fits into the rest of the repository.';
+    $('#chatIn').focus();
+  });
+  $('#btnClear').addEventListener('click', () => {
+    if (S.chat.abort) S.chat.abort.abort();
+    S.chat.history = []; clear($('#msgs')); renderChat();
+  });
+  $('#composer').addEventListener('submit', ev => { ev.preventDefault(); const v = $('#chatIn').value; $('#chatIn').value = ''; $('#chatIn').style.height = ''; sendChat(v); });
+  $('#chatIn').addEventListener('keydown', ev => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); $('#composer').requestSubmit(); } });
+  $('#chatIn').addEventListener('input', ev => { const t = ev.target; t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 140) + 'px'; });
+  $('#chatStop').addEventListener('click', () => { if (S.chat.abort) S.chat.abort.abort(); });
+  $('#msgs').addEventListener('click', ev => {
+    const a = ev.target.closest('a.cite');
+    if (a) { ev.preventDefault(); if (matchMedia('(max-width: 900px)').matches) setView('code'); openFile(a.dataset.path, { line: +a.dataset.line }); }
+  });
+  for (const b of document.querySelectorAll('#tabs button')) b.addEventListener('click', () => setView(b.dataset.v));
+}
+
+async function boot() {
+  wire();
+  if (!token) { showWelcome('This page needs the access link printed in the terminal by "hxast serve" (it contains ?t=...). Open that link.'); return; }
+  try { S.config = await api('/api/config'); } catch (e) { showWelcome('Cannot reach hxast: ' + e.message); return; }
+  const want = params.get('repo');
+  if (want) { $('#openInput').value = want; await openRepo(want, { file: params.get('file') || '', line: +params.get('line') || 0 }); }
+  else showWelcome();
+}
+boot();
+})();
+</script>
+</body>
+</html>
