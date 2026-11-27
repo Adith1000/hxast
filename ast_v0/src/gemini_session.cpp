@@ -1,0 +1,192 @@
+// ChatSession for the Gemini API (models.generateContent), including the free tier.
+//   POST {base}/v1beta/models/{model}:generateContent        header: x-goog-api-key
+// The conversation is a list of "contents" with roles user and model. A tool call is a part
+// {"functionCall": {...}}; its result goes back in a user content as {"functionResponse": {...}}.
+// Gemini 3 attaches a "thoughtSignature" to the part that holds a call. The model's content is
+// therefore stored and sent back exactly as received.
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <thread>
+
+#include "http_json.hpp"
+#include "llm.hpp"
+
+namespace hx {
+namespace {
+
+using nlohmann::json;
+
+constexpr double kMaxRateLimitWaitSeconds = 65;   // longer than this means the quota is used up, not a burst
+
+// "retryDelay": "34s" inside error.details, as sent with a 429.
+double retry_delay_seconds(const json& body) {
+  if (!body.is_object() || !body.contains("error") || !body["error"].contains("details")) return -1;
+  for (const json& d : body["error"]["details"]) {
+    if (d.is_object() && d.contains("retryDelay") && d["retryDelay"].is_string()) {
+      return std::atof(d["retryDelay"].get<std::string>().c_str());
+    }
+  }
+  return -1;
+}
+
+// Gemini takes an OpenAPI-style subset of JSON Schema. Drop what it does not know.
+json to_gemini_schema(json schema) {
+  if (schema.is_object()) {
+    schema.erase("additionalProperties");
+    if (schema.contains("required") && schema["required"].is_array() && schema["required"].empty()) schema.erase("required");
+    for (auto& kv : schema.items()) kv.value() = to_gemini_schema(kv.value());
+  } else if (schema.is_array()) {
+    for (auto& v : schema) v = to_gemini_schema(v);
+  }
+  return schema;
+}
+
+json function_declarations(const json& tools) {
+  json decls = json::array();
+  for (const json& t : tools) {
+    json d = {{"name", t["name"]}, {"description", t["description"]}};
+    json params = to_gemini_schema(t["input_schema"]);
+    // A function with no parameters must omit the schema, not send an empty one.
+    if (params.contains("properties") && !params["properties"].empty()) d["parameters"] = params;
+    decls.push_back(std::move(d));
+  }
+  return json::array({{{"functionDeclarations", decls}}});
+}
+
+class GeminiSession : public ChatSession {
+ public:
+  GeminiSession(const GeminiConfig& cfg, std::string system, const json& tools, const json& history)
+      : cfg_(cfg), system_(std::move(system)), tools_(function_declarations(tools)) {
+    for (const json& m : history) {
+      contents_.push_back({{"role", m["role"] == "assistant" ? "model" : "user"},
+                           {"parts", json::array({{{"text", m["content"]}}})}});
+    }
+  }
+
+  StepResult step() override {
+    StepResult r;
+    json body = {{"systemInstruction", {{"parts", json::array({{{"text", system_}}})}}},
+                 {"contents", contents_},
+                 {"tools", tools_},
+                 {"generationConfig", {{"maxOutputTokens", cfg_.max_tokens}}}};
+    const std::string path = "/v1beta/models/" + cfg_.model + ":generateContent";
+    const Headers headers = {{"x-goog-api-key", cfg_.api_key}};
+
+    ApiResponse resp;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+      resp = post_json(cfg_.base_url, path, headers, body);
+      if (resp.status == 429) {
+        double wait = retry_delay_seconds(resp.body);
+        if (wait < 0) wait = 5.0 * (attempt + 1);
+        if (wait > kMaxRateLimitWaitSeconds || attempt == 3) break;
+        if (on_notice) on_notice("Gemini rate limit reached; retrying in " + std::to_string(static_cast<int>(wait + 0.99)) + " s.");
+        std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<long>((wait + 0.5) * 1000)));
+        continue;
+      }
+      if (resp.status == 0 || resp.status == 500 || resp.status == 502 || resp.status == 503) {
+        if (attempt == 3) break;   // no point waiting after the last attempt
+        std::this_thread::sleep_for(std::chrono::seconds(1 << attempt));
+        continue;
+      }
+      break;
+    }
+
+    if (resp.status != 200 || !resp.body.is_object()) {
+      r.stop = StepResult::Stop::Error;
+      if (resp.status == 400 || resp.status == 403) {
+        std::string m = resp.error_message();
+        r.error = (m.find("API key") != std::string::npos || resp.status == 403)
+                      ? "Gemini rejected the API key or the request (" + std::to_string(resp.status) + "): " + m
+                      : m;
+      } else if (resp.status == 429) {
+        r.error = "Gemini free-tier quota is used up for now (HTTP 429): " + resp.error_message() +
+                  " Check your limits at https://aistudio.google.com/rate-limit, wait, or use another model with HXAST_MODEL.";
+      } else if (resp.status == 404) {
+        r.error = "Gemini does not know the model '" + cfg_.model + "'. Set HXAST_MODEL to a current model such as gemini-3.8-flash.";
+      } else {
+        r.error = resp.error_message();
+      }
+      return r;
+    }
+
+    const json& um = resp.body.value("usageMetadata", json::object());
+    r.input_tokens = um.value("promptTokenCount", 0L);
+    r.output_tokens = um.value("candidatesTokenCount", 0L) + um.value("thoughtsTokenCount", 0L);
+    r.cached_tokens = um.value("cachedContentTokenCount", 0L);
+
+    auto cands = resp.body.find("candidates");
+    if (cands == resp.body.end() || !cands->is_array() || cands->empty()) {
+      // No answer at all: the prompt itself was blocked.
+      r.stop = StepResult::Stop::Refusal;
+      std::string why = resp.body.value("promptFeedback", json::object()).value("blockReason", "");
+      r.texts.clear();
+      r.error = why.empty() ? "Gemini returned no answer." : "Gemini blocked this request (" + why + ").";
+      return r;
+    }
+    const json& cand = (*cands)[0];
+    const std::string finish = cand.value("finishReason", "");
+    json content = cand.value("content", json::object());
+    json parts = content.value("parts", json::array());
+
+    int n = 0;
+    for (const json& p : parts) {
+      if (p.contains("functionCall") && p["functionCall"].is_object()) {
+        const json& fc = p["functionCall"];
+        ToolCall c;
+        c.name = fc.value("name", "");
+        c.input = fc.value("args", json::object());
+        c.provider_id = fc.contains("id") && fc["id"].is_string() && !fc["id"].get<std::string>().empty();
+        c.id = c.provider_id ? fc["id"].get<std::string>() : "call_" + std::to_string(++n);
+        r.calls.push_back(std::move(c));
+      } else if (p.contains("text") && !p.value("thought", false) && !p.value("text", "").empty()) {
+        r.texts.push_back(p["text"]);
+      }
+    }
+    // The model's turn goes back exactly as received so thought signatures stay attached.
+    if (!parts.empty()) {
+      if (!content.contains("role")) content["role"] = "model";
+      contents_.push_back(content);
+    }
+
+    if (!r.calls.empty()) r.stop = StepResult::Stop::ToolUse;   // Gemini reports STOP even for a tool call
+    else if (finish == "MAX_TOKENS") r.stop = StepResult::Stop::Truncated;
+    else if (finish == "SAFETY" || finish == "RECITATION" || finish == "BLOCKLIST" || finish == "PROHIBITED_CONTENT" || finish == "SPII") {
+      r.stop = StepResult::Stop::Refusal;
+    } else if (finish == "MALFORMED_FUNCTION_CALL") {
+      r.stop = StepResult::Stop::Error;
+      r.error = "The model produced an invalid tool call. Try asking again.";
+    } else if (r.texts.empty() && parts.empty()) {
+      r.stop = StepResult::Stop::Error;
+      r.error = "Gemini returned an empty answer" + (finish.empty() ? std::string() : " (" + finish + ")") + ".";
+    } else {
+      r.stop = StepResult::Stop::Done;
+    }
+    return r;
+  }
+
+  void submit_tool_results(const std::vector<ToolOutput>& results) override {
+    json parts = json::array();
+    for (const ToolOutput& t : results) {
+      json fr = {{"name", t.call.name}, {"response", t.ok ? json{{"result", t.text}} : json{{"error", t.text}}}};
+      if (t.call.provider_id) fr["id"] = t.call.id;   // echo the id Gemini gave; never invent one
+      parts.push_back({{"functionResponse", std::move(fr)}});
+    }
+    contents_.push_back({{"role", "user"}, {"parts", parts}});
+  }
+
+ private:
+  GeminiConfig cfg_;
+  std::string system_;
+  json tools_;
+  json contents_ = json::array();
+};
+
+}  // namespace
+
+std::unique_ptr<ChatSession> make_gemini_session(const GeminiConfig& cfg, const std::string& system, const json& tools,
+                                                 const json& history) {
+  return std::make_unique<GeminiSession>(cfg, system, tools, history);
+}
+
+}  // namespace hx
