@@ -1,12 +1,14 @@
 #include "store.hpp"
 
 #include <fstream>
+#include <map>
 #include <functional>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
 
 #include <unistd.h>
+#include <zlib.h>
 
 namespace hx {
 namespace {
@@ -47,6 +49,34 @@ std::string trim(std::string s) {
   return s;
 }
 
+// Compressed file: 8 bytes of original size (little-endian), then the zlib stream.
+std::string deflate_text(const std::string& data) {
+  uLongf cap = compressBound(static_cast<uLong>(data.size()));
+  std::string out(8 + cap, '\0');
+  uint64_t n = data.size();
+  for (int i = 0; i < 8; ++i) out[static_cast<size_t>(i)] = static_cast<char>((n >> (8 * i)) & 0xff);
+  if (compress2(reinterpret_cast<Bytef*>(&out[8]), &cap, reinterpret_cast<const Bytef*>(data.data()),
+                static_cast<uLong>(data.size()), 6) != Z_OK) {
+    throw std::runtime_error("compression failed");
+  }
+  out.resize(8 + cap);
+  return out;
+}
+
+std::string inflate_text(const std::string& packed, const fs::path& where) {
+  if (packed.size() < 8) throw std::runtime_error("corrupt compressed file: " + where.string());
+  uint64_t n = 0;
+  for (int i = 0; i < 8; ++i) n |= static_cast<uint64_t>(static_cast<unsigned char>(packed[static_cast<size_t>(i)])) << (8 * i);
+  if (n > (1ull << 32)) throw std::runtime_error("corrupt compressed file: " + where.string());
+  std::string out(n, '\0');
+  uLongf len = static_cast<uLongf>(n);
+  if (uncompress(reinterpret_cast<Bytef*>(out.data()), &len, reinterpret_cast<const Bytef*>(packed.data() + 8),
+                 static_cast<uLong>(packed.size() - 8)) != Z_OK || len != n) {
+    throw std::runtime_error("corrupt compressed file: " + where.string());
+  }
+  return out;
+}
+
 std::string dump(const nlohmann::json& j) {
   // Paths that are not valid UTF-8 are written with replacement characters instead of failing.
   return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
@@ -69,7 +99,7 @@ Store::Store(fs::path dir, const std::string& pipeline_id) : dir_(std::move(dir)
 }
 
 fs::path Store::ast_path(const std::string& lang, const std::string& oid) const {
-  return dir_ / "asts" / lang / oid.substr(0, 2) / (oid + ".json");
+  return dir_ / "asts" / lang / oid.substr(0, 2) / (oid + ".jz");
 }
 
 fs::path Store::sym_path(const std::string& lang, const std::string& oid) const {
@@ -84,7 +114,7 @@ bool Store::has_ast(const std::string& lang, const std::string& oid) const {
 void Store::put_parsed(const std::string& lang, const std::string& oid, const std::string& ast_json,
                        const std::string& symbols_json) const {
   write_atomic(sym_path(lang, oid), symbols_json);
-  write_atomic(ast_path(lang, oid), ast_json);
+  write_atomic(ast_path(lang, oid), deflate_text(ast_json));
 }
 
 std::string Store::get_symbols(const std::string& lang, const std::string& oid) const {
@@ -92,7 +122,8 @@ std::string Store::get_symbols(const std::string& lang, const std::string& oid) 
 }
 
 std::string Store::get_ast(const std::string& lang, const std::string& oid) const {
-  return read_file(ast_path(lang, oid));
+  fs::path p = ast_path(lang, oid);
+  return inflate_text(read_file(p), p);
 }
 
 bool Store::has_snapshot(const std::string& commit) const {
@@ -101,20 +132,54 @@ bool Store::has_snapshot(const std::string& commit) const {
 }
 
 Snapshot Store::get_snapshot(const std::string& commit) const {
-  nlohmann::json j = nlohmann::json::parse(read_file(dir_ / "snapshots" / (commit + ".json")));
-  Snapshot s;
-  s.commit = j.at("commit").get<std::string>();
-  for (const auto& f : j.at("files")) {
-    s.files.push_back({f.at(0).get<std::string>(), f.at(1).get<std::string>(), f.at(2).get<std::string>()});
+  // Follow the chain of bases down to a full snapshot, then apply the changes back up.
+  std::vector<nlohmann::json> chain;
+  std::string at = commit;
+  for (int guard = 0;; ++guard) {
+    if (guard > 64) throw std::runtime_error("snapshot chain too long at " + commit);
+    chain.push_back(nlohmann::json::parse(read_file(dir_ / "snapshots" / (at + ".json"))));
+    if (!chain.back().contains("base")) break;
+    at = chain.back()["base"].get<std::string>();
   }
+  std::map<std::string, SnapshotFile> files;
+  for (const auto& f : chain.back().at("files")) {
+    std::string p = f.at(0).get<std::string>();
+    files[p] = {p, f.at(1).get<std::string>(), f.at(2).get<std::string>()};
+  }
+  for (size_t k = chain.size() - 1; k-- > 0;) {
+    for (const auto& p : chain[k].value("del", nlohmann::json::array())) files.erase(p.get<std::string>());
+    for (const auto& f : chain[k].value("set", nlohmann::json::array())) {
+      std::string p = f.at(0).get<std::string>();
+      files[p] = {p, f.at(1).get<std::string>(), f.at(2).get<std::string>()};
+    }
+  }
+  Snapshot s;
+  s.commit = chain.front().at("commit").get<std::string>();
+  s.ignored = chain.front().value("ignored", static_cast<size_t>(0));
+  s.files.reserve(files.size());
+  for (auto& kv : files) s.files.push_back(std::move(kv.second));   // the map keeps them sorted by path
   return s;
 }
 
 void Store::put_snapshot(const Snapshot& snap) const {
   nlohmann::json files = nlohmann::json::array();
   for (const auto& f : snap.files) files.push_back(nlohmann::json::array({f.path, f.oid, f.lang}));
-  nlohmann::json j = {{"commit", snap.commit}, {"files", std::move(files)}};
+  nlohmann::json j = {{"commit", snap.commit}, {"files", std::move(files)}, {"ignored", snap.ignored}};
   write_atomic(dir_ / "snapshots" / (snap.commit + ".json"), dump(j));
+}
+
+void Store::put_snapshot_delta(const std::string& commit, const std::string& base, const std::vector<SnapshotFile>& set,
+                               const std::vector<std::string>& removed, size_t ignored, int depth) const {
+  nlohmann::json s = nlohmann::json::array();
+  for (const auto& f : set) s.push_back(nlohmann::json::array({f.path, f.oid, f.lang}));
+  nlohmann::json j = {{"commit", commit}, {"base", base}, {"set", std::move(s)}, {"del", removed},
+                      {"ignored", ignored}, {"depth", depth}};
+  write_atomic(dir_ / "snapshots" / (commit + ".json"), dump(j));
+}
+
+int Store::snapshot_depth(const std::string& commit) const {
+  nlohmann::json j = nlohmann::json::parse(read_file_or_empty(dir_ / "snapshots" / (commit + ".json")), nullptr, false);
+  return j.is_object() ? j.value("depth", 0) : 0;
 }
 
 std::optional<std::string> Store::last_commit() const {
@@ -146,7 +211,7 @@ void Store::put_cached(const std::string& kind, const std::string& key, const st
 size_t Store::count_asts() const {
   size_t n = 0;
   for (const auto& e : fs::recursive_directory_iterator(dir_ / "asts")) {
-    if (e.is_regular_file() && e.path().extension() == ".json" && e.path().string().find(".sym.json") == std::string::npos) ++n;
+    if (e.is_regular_file() && e.path().extension() == ".jz") ++n;
   }
   return n;
 }

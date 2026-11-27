@@ -130,8 +130,11 @@ std::vector<std::string> name_words(const std::string& name_in) {
   return out;
 }
 
-RepoService::RepoService(Repo repo, std::string name, const std::string& pipeline_id, unsigned jobs)
-    : repo_(std::move(repo)), name_(std::move(name)), store_(repo_.git_dir / "hxast", pipeline_id), jobs_(jobs) {}
+RepoService::RepoService(Repo repo, std::string name, const std::string& pipeline_id, unsigned jobs, fs::path store_dir)
+    : repo_(std::move(repo)),
+      name_(std::move(name)),
+      store_(store_dir.empty() ? repo_.git_dir / "hxast" : std::move(store_dir), pipeline_id),
+      jobs_(jobs) {}
 
 void RepoService::validate_path(const std::string& path) { check_path(path); }
 

@@ -2,9 +2,11 @@
 // The index on disk, under <git dir>/hxast/. Plain files, written atomically.
 //
 //   pipeline                     version string; a mismatch wipes the store
-//   asts/<lang>/<ab>/<oid>.json  one AST per file content (shared by every commit)
-//   asts/<lang>/<ab>/<oid>.sym.json  its definitions and imports
-//   snapshots/<commit>.json      which file content each path had in that commit
+//   asts/<lang>/<ab>/<oid>.jz    one AST per file content (shared by every commit), zlib-compressed JSON
+//   asts/<lang>/<ab>/<oid>.sym.json  its definitions and imports (plain JSON: read often, small)
+//   snapshots/<commit>.json      which file content each path had in that commit: either the full list, or
+//                                the changes against an earlier snapshot ("base"), at most 32 steps deep
+//   changes/<commit>.json        cached function-level changes of a commit (history.cpp)
 //   last                         the most recently indexed commit
 //   last_update.json             numbers from the latest update
 #include <filesystem>
@@ -26,6 +28,7 @@ struct SnapshotFile {
 struct Snapshot {
   std::string commit;
   std::vector<SnapshotFile> files;  // sorted by path
+  size_t ignored = 0;               // files in other languages (not indexed)
 };
 
 class Store {
@@ -45,6 +48,11 @@ class Store {
   bool has_snapshot(const std::string& commit) const;
   Snapshot get_snapshot(const std::string& commit) const;
   void put_snapshot(const Snapshot& snap) const;
+  // A snapshot stored as the changes against `base` (an indexed commit): paths set to a new content, and
+  // paths removed. Reading it applies the chain of bases.
+  void put_snapshot_delta(const std::string& commit, const std::string& base, const std::vector<SnapshotFile>& set,
+                          const std::vector<std::string>& removed, size_t ignored, int depth) const;
+  int snapshot_depth(const std::string& commit) const;   // 0 for a full snapshot
 
   std::optional<std::string> last_commit() const;
   void set_last_commit(const std::string& commit) const;
