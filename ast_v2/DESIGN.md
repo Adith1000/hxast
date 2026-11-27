@@ -1,39 +1,39 @@
-# hxast v1 — Design Document
+# hxast v2 — Design Document
 
-This document covers everything in `ast_v1/` as of 9 October 2026: what the program does, how its parts work
+This document covers everything in `ast_v2/` as of 27 November 2026: what the program does, how its parts work
 together, what every file is for, and which technologies it uses and why. Read it from top to bottom. Each
 part only assumes the parts above it.
 
-Both test suites pass on this version (`e2e`: 15 checks, `server`: 100 checks). `ast_v0/` is the previous
-version and is left unchanged.
+All five test suites pass on this version: `e2e` (25 checks), `links` (23), `server` (106), `mcp` (20) and
+`cluster` (5). They pass on macOS (Apple clang), with GCC 14 and libstdc++, and on Linux in the Docker image.
+`ast_v0/` and `ast_v1/` are the previous versions and are left unchanged. Sections marked **v1** describe
+what v1 added; sections marked **v2** describe this version.
 
-**New in v1: the AST picks the context.** Before the bot calls a model, the **context builder**
-(`src/context.cpp`) uses the AST index to choose the code a question is about. It sends that code as source
-lines within a token budget, never as tree JSON:
-- full source for the code the question is about;
-- signatures for what that code uses;
-- the lines where it is used;
-- names only for the rest.
+**v1: the AST picks the context.** Before the bot calls a model, the **context builder** (`src/context.cpp`)
+uses the AST index to choose the code a question is about. It sends that code as source lines within a token
+budget, never as tree JSON. Section 4.6 explains how.
 
-The model starts with the right code instead of searching for it, and can still call tools for anything
-missing. On the 30 test questions about the sample repository, 28 bundles hold every fact the answer needs,
-at about 275 tokens each. Section 4.6 explains how it works. The other v1 changes support it:
-- richer symbols (signature, doc line, names used);
-- a `find_users` tool;
-- a `/context` route;
-- a "focus" from the UI;
-- three context modes;
-- at most 2 model calls per question by default (`HXAST_MAX_CALLS`);
-- `serve` asks for the key when none is set, and checks it at startup;
-- `hxast doctor`, a pre-flight check of the key, network and model;
-- a measuring kit in `tests/eval/`.
+**What v2 adds.**
+
+| Area | What it does | Section |
+|---|---|---|
+| Change awareness | Per commit: which functions, classes and fields were added, removed, modified, renamed or moved, with the changed lines; the history of one definition; files with syntax errors. The context builder adds them to packs for "when / why / which commit" questions | 4.7 |
+| Precise links | Callers and callees follow each language's imports and scopes (modules, aliases, relative paths, packages, `self`/`this`, stated variable types). Same-named definitions are told apart; each link is `exact` or `by name` | 4.8 |
+| Five more languages | JavaScript, TypeScript, TSX, Java, Go (besides Python and C/C++) | 5.3 |
+| Indexing on Helios | `update` = plan (from `git diff-tree`) → a Helios DAG of parse batches → publish, on Helios's scheduler and thread pool | 4.1 |
+| On a Helios cluster | `plan-helios` / `parse-batch` / `publish` run the same job on an unmodified Helios master and workers | 4.10 |
+| Smaller index | zlib-compressed ASTs; snapshots stored as changes to the previous one | 5 |
+| MCP server | `hxast mcp`: `get_context` and the 13 tools for Claude Code and other MCP clients | 4.9 |
+| Measuring | `hxast bench`: cold index, per-commit cost, storage, load time, memory | 4.11 |
+| Reach | `serve --bind`, a Dockerfile, a GitHub Actions workflow | 6.1 |
+| Less noise | Everyday words in a question (total, items, model, error) pick code only when nothing more specific does | 4.6 |
 
 **Contents**
 
 1. [What hxast is](#1-what-hxast-is)
 2. [Five ideas the design rests on](#2-five-ideas-the-design-rests-on)
 3. [The system at a glance](#3-the-system-at-a-glance)
-4. [How the main flows work](#4-how-the-main-flows-work) (4.6: picking the context for a question)
+4. [How the main flows work](#4-how-the-main-flows-work) (4.6 context, 4.7 changes, 4.8 links, 4.9 MCP, 4.10 cluster, 4.11 bench)
 5. [The index on disk](#5-the-index-on-disk)
 6. [File-by-file reference](#6-file-by-file-reference)
 7. [HTTP API](#7-http-api)
@@ -48,11 +48,13 @@ at about 275 tokens each. Section 4.6 explains how it works. The other v1 change
 
 ## 1. What hxast is
 
-hxast keeps a **syntax tree (AST) of every Python and C/C++ file** in a git repository and keeps it current as
-commits arrive. On each commit it parses **only the files whose content is new**. Everything else is reused
-from earlier commits. On top of that index it offers:
+hxast keeps a **syntax tree (AST) of every Python, C/C++, JavaScript/TypeScript, Java and Go file** in a git
+repository and keeps it current as commits arrive. On each commit it parses **only the files whose content
+is new**. Everything else is reused from earlier commits. On top of that index it offers:
 
-- a **command line** (`hxast update`, `show`, `status`, `verify`, `install-hook`, `serve`);
+- a **command line** (`hxast update`, `show`, `changes`, `history`, `errors`, `context`, `status`, `verify`,
+  `bench`, `install-hook`, `serve`, `mcp`, `doctor`, and `plan-helios` / `parse-batch` / `publish` for a cluster);
+- **v2:** an **MCP server**, so Claude Code and other MCP clients can use the index (4.9);
 - a **local web UI** to browse files, syntax trees, symbols and history;
 - a **bot** that answers questions about the repository (Gemini free tier or Claude). Each question arrives
   with the relevant code already attached (picked from the AST index), and the bot can look up more with tools.
@@ -69,7 +71,7 @@ hxast: 115fc5d  files=8  parsed=1  reused=7  changed=1  removed=0  ignored=2  26
 
 | Field | Meaning |
 |---|---|
-| `files` | Python and C/C++ files in the commit |
+| `files` | files in the commit in one of the seven languages |
 | `parsed` | files parsed in this run (their content had never been seen) |
 | `reused` | files whose syntax tree already existed (unchanged, renamed, or reverted) |
 | `changed` / `removed` | paths that differ from, or are missing compared with, the previously indexed commit |
@@ -80,9 +82,10 @@ hxast: 115fc5d  files=8  parsed=1  reused=7  changed=1  removed=0  ignored=2  26
 
 ```bash
 cd Helios-DAG-Engine                                                 # the repository root
-cmake -S ast_v1 -B ast_v1/build && cmake --build ast_v1/build -j     # build (downloads tree-sitter once)
-ctest --test-dir ast_v1/build --output-on-failure                    # run both test suites
-GEMINI_API_KEY=... ast_v1/build/hxast serve --open                   # web UI + bot
+cmake -S ast_v2 -B ast_v2/build && cmake --build ast_v2/build -j     # build (downloads tree-sitter once)
+ctest --test-dir ast_v2/build --output-on-failure                    # run every test suite
+GEMINI_API_KEY=... ast_v2/build/hxast serve --open                   # web UI + bot
+claude mcp add hxast -- "$PWD/ast_v2/build/hxast" -C <repo> mcp      # or: use it from Claude Code
 ```
 
 In the page, type a **repository folder** (for example `/Users/you/hxast-sample`) or an `https://` git URL.
@@ -92,18 +95,22 @@ Do not type the path of the `hxast` program there. The README has the full comma
 
 ```
 Helios-DAG-Engine/
-├── src/  scripts/  Dockerfile ...     the original Helios scheduler (unchanged by this project)
+├── src/  scripts/  Dockerfile ...     the original Helios engine (unchanged by this project)
+│   ├── scheduler.cpp, thread_pool.cpp ← v2: linked into hxast (helios_core)
+│   └── main.cpp, worker.cpp           ← v2: built as master_node / worker_node for clusters
 ├── include/
 │   ├── nlohmann/json.hpp              ← used by hxast (JSON)
 │   ├── httplib.h                      ← used by hxast (HTTP server and client)
-│   └── scheduler.hpp, task.hpp ...      Helios headers, not used by hxast
-├── ast_v0/                            the previous version (unchanged)
-└── ast_v1/                            this version
+│   └── scheduler.hpp, task.hpp ...    ← v2: used by hxast (the indexing DAG)
+├── .github/workflows/hxast.yml        v2: CI for hxast
+├── ast_v0/  ast_v1/                   the previous versions (unchanged)
+└── ast_v2/                            this version
 ```
 
-hxast compiles against two single-header libraries that Helios already vendors. It does **not** run the
-Helios scheduler: parsing is spread over threads with a small loop of its own (`indexer.cpp`). Turning each
-parse into a Helios task is a later step, not part of v1.
+hxast compiles against two single-header libraries that Helios already vendors. **v2:** it also runs on the
+Helios engine itself. Every `update` is a Helios DAG (parse batches, then publish), run by Helios's
+scheduler and thread pool (4.1). `plan-helios` writes the same DAG for an unmodified Helios master and
+workers (4.10). The Helios sources are not changed.
 
 ---
 
@@ -267,34 +274,60 @@ or the bot.
 
 ## 4. How the main flows work
 
-### 4.1 Indexing a commit: `hxast update`
+### 4.1 Indexing a commit: `hxast update` (v2: plan → Helios DAG → publish)
 
 ```
 hxast update [--rev R] [-j N] [--force]
   │
-  ├─1  git rev-parse --verify R^{commit}            → full commit id
-  │      a snapshot for it exists already (and no --force)?  → "already indexed", done
+  ├─ PLAN  (plan_update, nothing is parsed here)
+  │   ├─1  git rev-parse --verify R^{commit}            → full commit id
+  │   │      a snapshot for it exists already (and no --force)?  → "already indexed", done
+  │   ├─2a the last indexed commit L has a snapshot:
+  │   │      git diff-tree -r -z --raw --no-renames --no-abbrev L <commit>
+  │   │      apply each A/M/D/T entry to L's file list      → the new snapshot (cost follows the change)
+  │   │      a mode-only change (same blob id) is not a change; symlinks and submodules are dropped
+  │   ├─2b otherwise: git ls-tree -r -z --full-tree <commit> → every file (path, blob id)
+  │   │      keep the 7 languages' extensions, count the rest as "ignored"
+  │   └─3  work = distinct (language, blob id) pairs with no asts/<lang>/<ab>/<id>.jz yet
+  │          (with 2a, only the changed paths can be new)
   │
-  ├─2  git ls-tree -r -z --full-tree <commit>        → every file: (path, blob id)
-  │      keep .py .pyi .c .h .cc .cpp .cxx .hh .hpp .hxx   (others are counted as "ignored")
-  │      skip symlinks and submodules; sort by path       → this is the new snapshot
+  ├─ PARSE  (a Helios DAG: Task, sanitize_dag, run_scheduler, ThreadPool from ../include and ../src)
+  │   tasks:  parse-0 … parse-(B-1)   B = min(work, 4 × jobs); priority = items in the batch
+  │           publish                 deps = every parse task
+  │   sanitize_dag(tasks)              3-colour DFS: removes cycles (there are none)
+  │   ThreadPool.start(jobs)          the Helios pool
+  │   run_scheduler(tasks, dispatch)  priority Kahn: a task is dispatched when its deps are done
+  │     parse-b: borrow a free (git cat-file --batch reader, tree-sitter parser) pair
+  │              for items b, b+B, b+2B …: read blob ──▶ > 1 MiB? → {"skipped":"too_large"}
+  │                                                  └─▶ NUL in first 8000 bytes? → {"skipped":"binary"}
+  │                                                  └─▶ parse → AST JSON (zlib) → symbols JSON
+  │                                                      write .sym.json, then .jz
+  │     publish: runs only if no parse task failed
   │
-  ├─3  compare with the snapshot of the last indexed commit → "changed", "removed" (reporting only)
-  │
-  ├─4  work = distinct (language, blob id) pairs that have no asts/<lang>/<ab>/<id>.json yet
-  │
-  ├─5  N threads (default = CPU cores, at most 8). Each thread has its own
-  │      `git cat-file --batch` process and its own tree-sitter parser:
-  │        read blob ──▶ larger than 1 MiB?          → store {"skipped":"too_large"}
-  │                 └─▶ NUL byte in first 8000 bytes? → store {"skipped":"binary"}
-  │                 └─▶ otherwise: parse → AST JSON → symbols JSON → write .sym.json, then .json
-  │
-  └─6  write snapshots/<commit>.json → write "last" → write last_update.json → print the stats line
+  └─ PUBLISH  (publish_update)
+      every AST the new snapshot points at must exist (else: refuse)
+      small change and the chain to a full snapshot < 32 → snapshots/<commit>.json as {base, set, del}
+      otherwise                                            → a full snapshot
+      write "last" → write last_update.json → print the stats line
 ```
 
-The decision in step 4 is the whole incremental idea: one `has_ast(lang, blob id)` file check per file.
-Steps 1–3 cost the same on every commit (they list the commit), and only step 5 depends on the size of
-the change.
+Why the plan uses `git diff-tree`: in v1 every commit listed the whole repository (`ls-tree`), so even a
+one-line commit cost O(files). With a last indexed commit, v2 asks git for the difference and applies it to
+the stored list. Listing is then O(changed), like parsing. `--no-renames` is on purpose: for the file list,
+a rename is a delete plus an add of the same blob id, and the blob is already parsed, so nothing is parsed
+again.
+
+Why a Helios DAG instead of a hand-made pool: the parent project's scheduler already does dependency order,
+priority and cycle checks. Using it makes indexing one more Helios workload, and the same task graph can be
+written to a file for a cluster (4.10). The pool and scheduler are process-wide in Helios (one global pool),
+so `update` runs one DAG at a time per process (a mutex).
+
+**Git readers are created before the pool starts.** Each pool thread borrows one of `jobs` pre-started
+`git cat-file --batch` readers. Starting a child process from many threads at once is unsafe: between
+`pipe()` and `fcntl(FD_CLOEXEC)`, another thread's `fork` copies the new pipe ends into its child. A
+long-lived reader could then hold another reader's stdin open, so closing it would never reach EOF, and two
+readers could wait for each other forever. `Subprocess` also serialises child startup with a mutex, which
+protects the web server's threads as well.
 
 ### 4.2 Indexing automatically on every commit
 
@@ -468,20 +501,157 @@ so old context does not pile up.
 
 **How good are the packs?** `tests/eval/coverage.sh` checks, without any model, whether each pack contains
 every fact its answer needs (the `must` strings in `tests/eval/questions.json`). On the sample repository,
-28 of 30 packs do, at about 275 tokens on average. (The whole sample repository is about 760 tokens; on a
-real repository the difference is far larger.) The two misses need information the index does not offer
-yet:
-- "Which file has a syntax error?" needs a list of files whose tree has errors.
-- "Which commit fixed X?" needs commit history in the pack.
+28 of 30 packs did in v1, at about 275 tokens on average. (The whole sample repository is about 760 tokens;
+on a real repository the difference is far larger.) The two misses needed information v1 did not offer: a
+list of files with syntax errors, and commit history. **v2 adds both (4.7): 30 of 30, at about 280 tokens,
+and 12 of 12 on nanoGPT.**
 
 `tests/eval/run_eval.sh` asks the same 30 questions to a real model in each mode. It records correct answers,
 tokens, model calls and time. That's the measurement for deciding between the modes.
 
+**v2: everyday words.** Many code names are also plain English words: `total`, `items`, `model`, `error`,
+`data`, `update`. In "Which function adds tax to the cart total?", v1 matched `total` exactly and pulled in
+the C++ `Ledger::total`. v2 keeps a list of such words (`generic_words()`). They are matched last, and
+whether they count depends on the rest of the question:
+- if nothing more specific matched (a selection, a cited line, a file or folder, a non-everyday name or
+  word), they work as before ("What does total return?");
+- otherwise they only pick definitions in the files the specific part points at ("the Shop total" →
+  `Shop.total`, not `A::total`), or add weight to a name that also matched a specific word.
+
+For a question about syntax errors, "error", "syntax" and "parse" are not matched as names at all (no more
+`PaymentError`). Syntax-error and "latest commit" questions get no repository overview, because the git
+section answers them. On the test questions, coverage stays 30/30 and 12/12 while the packs get smaller
+(298 → 280 and 1,649 → 1,614 tokens on average).
+
 **Limits.**
-- Links between functions are by name (the `u` list), so two different functions with the same name are not
-  told apart. A name defined more than 6 times is not followed at all.
+- v2: links follow imports and scopes (4.8). Where the code does not say, they fall back to the name and are
+  marked "by name". A name defined more than 6 times is not followed at all.
 - Words are matched literally, with simple plurals ("apples" → "apple"); there are no synonyms or embeddings.
 - The token count is an estimate (bytes ÷ 4), not the model's own tokenizer.
+
+---
+
+### 4.7 Change awareness (v2): what a commit did to the code
+
+`hxast changes [--rev R]` (UI: History tab; bot: `commit_changes`; route `/changes`) answers "what did this
+commit do?" in terms of definitions, not lines:
+
+1. `git diff-tree -r -z --raw -M --no-abbrev <parent> <commit>` (`--root` for the first commit) gives each
+   changed file with its old and new blob id. `-M` finds renamed files.
+2. Both blobs are parsed if they are not stored yet (`ensure_parsed`; old commits may never have been
+   indexed). Their symbol lists are loaded.
+3. Definitions are keyed by qualified name (`Cart.subtotal`, `Ledger::record`). Duplicates get `#2`, `#3`.
+   They are compared by **fingerprint** (`h`, an FNV-1a hash of the definition's source):
+   - only in the new file → `added`; only in the old → `removed`;
+   - in both with different hashes → `modified`, with a small line diff (LCS, at most 24 lines, removed lines
+     first). A class is not reported as modified when only a member changed; the member is;
+   - a removed definition whose hash appears as an added one → `renamed` (same file) or `moved` (another
+     file).
+4. The result is cached in `changes/<commit>.json` in the index (a commit never changes).
+
+`hxast history <path> <name>` (bot: `symbol_history`; route `/history`) follows one definition back.
+`git log --follow -M --raw` on its file gives each commit and blob pair, including renames of the file.
+The definition's hash is compared in each pair, and the commits where it was added or modified are listed,
+newest first, with the latest diff. `hxast errors` (bot: `files_with_errors`) lists the files whose stored
+symbols record syntax-error lines (`errs`).
+
+The context builder (4.6) has a time step, `add_time()`. When a question asks "when / why / who / which
+commit / what changed", it adds the history of each definition the question is about. A commit id in the
+question, or "the latest commit", adds that commit's changes; "syntax error" adds the error list. These go
+in a section "History and changes (from git)".
+
+### 4.8 Precise links (v2): which definition a name refers to
+
+v1 linked code by name: if `subtotal` uses `bulk_discount`, every function named `bulk_discount` was a callee.
+v2 resolves names with each language's rules (`src/resolve.cpp`, one `Resolver` per commit, cached):
+
+| Language | What is followed |
+|---|---|
+| Python | `import a.b` / `from a.b import c as d` / relative `from .x import y`; modules map to files (`a/b.py`, `a/b/__init__.py`); `self.x` → a member of the same class |
+| JS / TS | `import {a as b} from "./util"` → `util.ts`, `util.js`, `util/index.ts` …; default, named and namespace imports; `require()`; `this.x` |
+| Java | package + class names; same-package files are visible; wildcard imports; `this.x` |
+| Go | import paths → package folders using `go.mod`'s module path; same-folder files are visible; `pkg.Func` |
+| C / C++ | `#include "x.h"` → the header, plus the source file with the same stem next to it; `Class::method` defined outside the class |
+| All | a variable with a stated type (`const B& b`, `Main m = …`, `x: Cart`) → `b.total()` is `B::total` |
+
+`Resolver::refers_to(user, def)` returns **Yes**, **No** or **Unknown**:
+- **No** means the code points at a different definition, and the link is dropped.
+- **Unknown** means the code does not say, for example a method called on a function's return value. Those
+  links fall back to name matching and are marked `by name`.
+
+`find_users` and the context builder's "used by" and "uses" sections use it. `tests/links.sh` checks one
+case per language where two definitions share a name.
+
+### 4.9 MCP server (v2): `hxast mcp`
+
+MCP (Model Context Protocol) lets an AI client call a program's tools. `hxast -C <repo> mcp` speaks it over
+stdio: one JSON-RPC 2.0 message per line on stdin, replies on stdout, logs on stderr.
+
+| Method | Reply |
+|---|---|
+| `initialize` | the client's protocol version if known (2024-11-05 … 2025-11-25), else 2025-06-18; `capabilities.tools`; server info; instructions |
+| `notifications/*` | no reply |
+| `tools/list` | `get_context` plus the bot's 13 tools, each with `inputSchema` and `readOnlyHint` |
+| `tools/call` | `{content:[{type:"text",text}], isError}`. A tool failure is a result the model can read; an unknown tool is error -32602 |
+| `ping`, `resources/list`, `prompts/list` | empty results |
+| bad JSON / unknown method / batch array | -32700 / -32601 / an array of replies |
+
+Every call resolves `HEAD` (or `--rev`) again and indexes it first if needed. A client therefore always sees
+the latest commit, and the incremental index makes that cheap. `get_context` is the context builder of 4.6
+as a tool: "call this first for any question about the code". No model key is involved; the client brings
+its own model. To add it to Claude Code:
+`claude mcp add hxast -- /path/to/hxast -C /path/to/repo mcp`.
+
+### 4.10 On a Helios cluster (v2): `plan-helios`, `parse-batch`, `publish`
+
+`hxast plan-helios <folder> [--batches N]` runs the plan of 4.1 and writes the DAG as files for the
+unmodified Helios master:
+
+```
+<folder>/tasks.json        [{"id":"parse-0000","priority":200,"runtime":"sh","script_name":"parse-0000.sh"}, …,
+                            {"id":"publish","priority":0,"deps":["parse-0000",…],"runtime":"sh","script_name":"publish.sh"}]
+<folder>/plan.json         the plan (snapshot, delta, work) for publish
+<folder>/batches/*.txt     one "language blob-id" per line
+<folder>/scripts/*.sh      exec '<hxast>' -C '<repo>' parse-batch '<batch>'   (or publish '<plan.json>')
+```
+
+`SCRIPTS_DIR=<folder>/scripts master_node <folder>/tasks.json` serves the scripts through Helios's artifact
+server. Workers (`MASTER_IP=… worker_node`) fetch and run them with the `sh` runtime. Paths are absolute and
+shell-quoted, so workers need the repository and `hxast` at the same paths, for example on a shared disk. The
+store's atomic writes make concurrent workers safe.
+
+Helios unblocks the dependents of a failed task, so `publish` itself checks that every AST of the new
+snapshot exists. If one is missing it refuses, and the commit stays unindexed. `tests/cluster.sh` runs one
+master and two workers on this machine and checks the result with `verify`.
+
+### 4.11 Measuring (v2): `hxast bench`
+
+`bench` copies nothing and leaves the real index alone. It builds a scratch index in
+`<git dir>/hxast-bench-<pid>/`, which is deleted at the end, and measures:
+- a cold index of the commit `--commits` (default 10) before `--rev`;
+- each later commit one by one: median and slowest time, and contents parsed;
+- a no-op update;
+- storage: compressed and raw AST size, symbols, full and delta snapshots;
+- loading the symbols and links for the bot;
+- one context pack;
+- peak memory.
+
+It projects 10,000 and 100,000 files only when the cold index parsed at least 200, because on fewer files
+fixed costs (starting git, threads) would dominate. Example on a clone of this repository:
+
+```
+hxast bench: helios_clone at 3ce221f, 8 thread(s)
+  cold index      80 files (66 parsed) in 899 ms  = 73 files/s   [f9dd72b]
+  each commit     3 commits: median 163 ms, slowest 176 ms, 33 file contents parsed in all
+  no-op update    25 ms
+  storage         99 ASTs: 3.3 MB compressed (22.4 MB as JSON), symbols 1.6 MB, snapshots 0.0 MB (1 full, 3 as changes)
+  load for bot    86 ms (symbols and links of every file)
+  context pack    139 ms, 2401 tokens for one question
+  peak memory     115 MB
+```
+
+(Throughput depends on file size: this repository includes the 25,000-line `nlohmann/json.hpp` and
+`httplib.h`.)
 
 ---
 
@@ -492,14 +662,16 @@ means the next `update` parses everything again.
 
 ```
 <repo>/.git/hxast/
-├── pipeline                         hxast-v1/schema-4/ts-v0.27.0/python-v0.25.0/cpp-v0.23.4
+├── pipeline                         hxast-v2/schema-5/ts-v0.27.0/py-v0.25.0/cpp-v0.23.4/js-…/tsx-…/java-…/go-…
 ├── asts/
-│   ├── python/2f/2f04f60….json      syntax tree of one file content
+│   ├── python/2f/2f04f60….jz        v2: syntax tree of one file content, zlib-compressed
 │   ├── python/2f/2f04f60….sym.json  its definitions and imports
-│   └── cpp/04/0430423….json …       (first two hex digits = sub-folder, keeps folders small)
+│   └── go/04/0430423….jz …          (first two hex digits = sub-folder, keeps folders small)
 ├── snapshots/
-│   ├── 36838d4….json                one per indexed commit
+│   ├── 36838d4….json                one per indexed commit: full, or v2: changes to a base snapshot
 │   └── 115fc5d….json
+├── changes/
+│   └── 115fc5d….json                v2: cached result of 4.7 for one commit
 ├── last                             most recently indexed commit id
 └── last_update.json                 numbers from the latest update
 ```
@@ -511,7 +683,12 @@ all of them into one string (`HXAST_PIPELINE_ID`). When `Store` opens an index w
 different string, it deletes the old contents and starts fresh (`update` prints a note). Upgrading a grammar
 can therefore never mix old and new trees.
 
-### 5.2 Syntax tree file (`<blob id>.json`)
+### 5.2 Syntax tree file (`<blob id>.jz`)
+
+**v2:** the file holds the JSON below compressed with zlib (`compress2`, level 6), after an 8-byte
+little-endian header with the uncompressed size. That makes it 5–7 times smaller on the repositories
+measured. `get_ast` checks the size after inflating and throws on a damaged file, and `verify` counts that
+as a mismatch. The JSON itself is unchanged from v1.
 
 ```json
 {"v":1,"lang":"python","bytes":32,"error":false,
@@ -524,7 +701,7 @@ can therefore never mix old and new trees.
 | Key | Meaning |
 |---|---|
 | `v` | format version (1) |
-| `lang` | `python` or `cpp` |
+| `lang` | `python`, `cpp`, `javascript`, `typescript`, `tsx`, `java` or `go` |
 | `bytes` | size of the source |
 | `error` | `true` if the file has any syntax error |
 | `root` | the top node |
@@ -533,7 +710,7 @@ can therefore never mix old and new trees.
 | node `f` | field name: the node's role in its parent (`name`, `body`, `left`, ...), if it has one |
 | node `c` | children, in source order (only **named** nodes; punctuation like `(` and `:` is dropped) |
 | node `x` | source text of a leaf node, at most 120 bytes |
-| node `err` | `true` on an `ERROR` or `MISSING` node (where the parser recovered from a syntax error) |
+| node `err` | `true` on an `ERROR` or `MISSING` node (where the parser recovered from a syntax error); v2: also on a node whose missing or broken punctuation child is not stored |
 | node `trunc` | `true` if children were cut off because the tree is deeper than 400 levels |
 
 A file that was not parsed is stored as `{"v":1,"skipped":"too_large"}` or `{"v":1,"skipped":"binary"}`.
@@ -560,6 +737,14 @@ Real content for `shop/cart.py`:
 | `doc` | **v1:** the first line of a Python docstring, or of a comment right above the definition (left out if there is none) |
 | `u` | **v1, functions and methods only:** the distinct names used in the body (calls, constants, types, fields), without the parameters; at most 200 |
 | imports `m`, `l` | module or header, and its line |
+| `q` | **v2:** qualified name: `Cart.subtotal`, `Ledger::record`, Go `Recv.Name` (left out when equal to `n`) |
+| `h` | **v2:** fingerprint of the definition's source (FNV-1a 64-bit, 16 hex digits); what change awareness compares |
+| `ua` | **v2, functions and methods:** member uses `obj.member` in the body (`pricing.bulk_discount`, `self.items`) |
+| `vt` | **v2, functions and methods:** variables and parameters with a stated type, `{"b":"B"}` for `const B& b` |
+| `doc` | **v2:** also a run of `//` or `#` comment lines above the definition (Go, Java, JS, C++) |
+| imports `a`, `i` | **v2:** the local name (alias) and the imported member: `from .other import helper as h` → `m:".other", a:"h", i:"helper"`; JS default import → `i:"default"`; wildcard → `a:"*"` |
+| file `errs` | **v2:** up to 5 lines with syntax errors |
+| file `pkg` | **v2:** Java / Go package name |
 
 Note that `from shop import pricing` records both `shop` and `shop.pricing`, so searching for either finds the
 file. `u` is what links code in v1: if `subtotal` lists `bulk_discount`, then `subtotal` uses it. That link
@@ -569,7 +754,10 @@ is by name only.
 |---|---|
 | Python | `function`, `method` (a function inside a class), `class`, `variable` (top-level `NAME = ...`), `field` (a class attribute or dataclass field, such as `block_size: int = 1024`; v1) |
 | C/C++ | `function`, `method` (inside a class, or a name with `::`), `class`, `struct`, `union`, `enum`, `namespace`, `prototype` (function declaration), `method_decl` (method declared in a class body), `macro` (`#define`), `typedef` (`typedef` and `using X = ...`) |
-| Imports | Python `import` / `from ... import`; C/C++ `#include` (without `<>` or `""`) |
+| JavaScript / TypeScript (v2) | `function`, `class`, `interface`, `method` (also an arrow function in a class field), `field`, `type`, `enum`, `namespace`, top-level `const`/`let` (`function` when the value is an arrow function) |
+| Java (v2) | `class`, `interface`, `enum`, `record`, `method` (also constructors), `field` |
+| Go (v2) | `function`, `method` (`q` = `Recv.Name`), `struct`, `interface`, `type`, `const`, `variable` |
+| Imports | Python `import` / `from ... import`; C/C++ `#include` (without `<>` or `""`); v2: JS/TS `import` and `require()`, Java `import`, Go `import` (alias = name or last path element) |
 
 ### 5.4 Snapshot file (`snapshots/<commit id>.json`)
 
@@ -580,6 +768,18 @@ is by name only.
 ```
 
 Rows are `[path, blob id, language]`, sorted by path so a file can be found by binary search.
+
+**v2: snapshots as changes.** When a commit changes few files (at most 64, or a quarter of the files) and the
+chain to a full snapshot is shorter than 31, the snapshot is stored as its changes:
+
+```json
+{"commit":"9c1e…","base":"115fc5d…","set":[["shop/cart.py","7d3a…","python"]],"del":["old.py"],
+ "ignored":3,"depth":4}
+```
+
+`get_snapshot` follows `base` down to a full snapshot (at most 64 steps), then applies each `del` and `set`
+back up. The result is the same sorted list as a full snapshot. A full snapshot is written again at least
+every 32 commits, so reading one stays cheap.
 
 ### 5.5 `last` and `last_update.json`
 
@@ -595,27 +795,32 @@ message:
 
 ## 6. File-by-file reference
 
-There are 43 files in `ast_v1/` (not counting `build/`). Every one is listed here, grouped by layer.
-Paths are relative to `ast_v1/`. Each entry marks what changed in v1; entries without a v1 note are the
-same as in v0.
+Every file in `ast_v2/` (not counting `build/`) is listed here, grouped by layer. Paths are relative to
+`ast_v2/`. Each entry marks what changed in v1 and v2; entries without a note are the same as in v0. Two
+v2 files live at the repository root: `.github/workflows/hxast.yml`, and the Helios sources that hxast
+links (`../src`, `../include`).
 
 ```
-ast_v1/
+ast_v2/
 ├── CMakeLists.txt  .gitignore  README.md  DESIGN.md
+├── Dockerfile  Dockerfile.dockerignore              v2: Linux image (build, test, run)
 ├── src/
 │   ├── main.cpp                                   entry point (CLI)
 │   ├── git.hpp/.cpp  ast.hpp/.cpp                 building blocks
 │   ├── symbols.hpp/.cpp  store.hpp/.cpp
-│   ├── indexer.hpp/.cpp  hooks.hpp/.cpp           engine
+│   ├── indexer.hpp/.cpp  hooks.hpp/.cpp           engine (v2: on the Helios DAG engine)
 │   ├── repo_service.hpp/.cpp                      queries for the UI and the bot
-│   ├── context.hpp/.cpp                           new in v1: picks the code for a question
+│   ├── resolve.hpp/.cpp                           v2: precise links
+│   ├── history.cpp                                v2: change awareness (RepoService methods)
+│   ├── context.hpp/.cpp                           v1: picks the code for a question
+│   ├── mcp.hpp/.cpp                               v2: MCP server
 │   ├── server.hpp/.cpp  ui_html.hpp               web server
 │   ├── http_json.hpp/.cpp  anthropic.hpp/.cpp     model access
 │   ├── llm.hpp/.cpp  claude_session.cpp  gemini_session.cpp
 │   └── bot.hpp/.cpp                               the bot
 ├── ui/index.html                                  the web page
-└── tests/  e2e.sh  server.sh  mock_llm.cpp  sample_repo.sh
-    └── eval/  questions.json  nanogpt_questions.json  run_eval.sh  coverage.sh   new in v1: measuring the bot
+└── tests/  e2e.sh  links.sh  server.sh  mcp.sh  cluster.sh  mock_llm.cpp  sample_repo.sh
+    └── eval/  questions.json  nanogpt_questions.json  run_eval.sh  coverage.sh   v1: measuring the bot
 ```
 
 ### 6.1 Project files
@@ -639,6 +844,38 @@ ast_v1/
   (`CPPHTTPLIB_OPENSSL_SUPPORT`). Without it the bot can only reach an `http://` endpoint.
 - Adds `../include` (Helios's vendored nlohmann/json and cpp-httplib) to the include path.
 - Builds a second program, `mock_llm`, for the tests, and registers the `e2e` and `server` tests with CTest.
+- **v2:**
+  - Downloads four more grammars: `tree-sitter-javascript` v0.25.0, `tree-sitter-typescript` v0.23.2 (its
+    `typescript/` and `tsx/` folders), `tree-sitter-java` v0.23.5 and `tree-sitter-go` v0.25.0. They are
+    compiled with the same `add_ts_grammar()`.
+  - Builds `helios_core`, a static library of the parent project's `scheduler.cpp`, `thread_pool.cpp` and
+    `metrics.cpp`, with `../include` on its public include path. `hxast` links it.
+  - Requires zlib (`find_package(ZLIB)`).
+  - The pipeline id becomes `hxast-v2/schema-5/…` and includes all seven grammar tags.
+  - Adds the `links` and `mcp` tests.
+  - When ZeroMQ and `zmq.hpp` are found, builds the unmodified Helios `master_node` (from `../src/main.cpp`,
+    `parser.cpp`, `scheduler.cpp`, `tracer.cpp`) and `worker_node` (`../src/worker.cpp`). It also adds the
+    `cluster` test, run serially because Helios uses fixed ports.
+
+#### `Dockerfile`, `Dockerfile.dockerignore` (v2)
+
+A two-stage image, built from the repository root (`docker build -f ast_v2/Dockerfile .`), because hxast
+needs `../src` and `../include`.
+- **Build stage** (Ubuntu 24.04): compiler, CMake, OpenSSL, zlib, ZeroMQ and cppzmq, plus `jq`/`curl` for
+  the tests. It builds everything, then runs the **whole test suite inside the image**, including the
+  cluster test, so a failing image is never produced.
+- **Runtime stage:** git and the shared libraries, plus `hxast`, `master_node` and `worker_node`.
+  `safe.directory '*'` is set, because mounted repositories belong to another user id. The default command
+  is `serve --bind 0.0.0.0 --port 8787`.
+
+The per-Dockerfile ignore file keeps `build/` folders, `.git` and the older versions out of the build context.
+
+#### `../.github/workflows/hxast.yml` (v2)
+
+GitHub Actions on changes to `ast_v2/`, `src/` or `include/`:
+- build and `ctest` on Ubuntu 24.04 and macOS 14;
+- build the Docker image, which runs the tests again;
+- a smoke test: `--help` and one MCP call against a mounted repository.
 
 #### `.gitignore`
 
@@ -684,6 +921,14 @@ This document.
   - for each folder given: it opens, indexes and verifies.
 
   It exits with 1 if anything failed.
+- **v2:** new commands:
+  - `changes`, `history <path> <name>` and `errors` (4.7; `--json` for the raw result);
+  - `mcp` (4.9);
+  - `plan-helios <folder>`, `parse-batch <file>` and `publish <plan.json>` (4.10);
+  - `bench` (4.11).
+
+  New options: `--bind` (serve), `--batches` (plan-helios), `--commits` (bench). `find_self(argv[0])` finds
+  the program's own path for the scripts that `plan-helios` writes.
 
 ### 6.3 Building blocks
 
@@ -693,7 +938,8 @@ hxast runs the `git` program. It does not use a git library.
 
 - **`Subprocess`**: starts a child process with `fork` + `execvp` and pipes for its stdin and stdout.
   Arguments go in as an array, so no shell ever runs and no quoting is needed. Pipe ends are marked
-  `FD_CLOEXEC` so they do not leak into later children. It has buffered `read_line`, `read_exact`, `skip` and
+  `FD_CLOEXEC` so they do not leak into later children. **v2:** child startup (pipes, `fork`, closing the
+  child's ends) is serialised by a mutex, so a fork in another thread cannot copy the new pipe ends (4.1). It has buffered `read_line`, `read_exact`, `skip` and
   `read_all`, and `wait()` returns the exit code.
 - **`git_command(dir)`**: the common prefix
   `git -c core.fsmonitor=false -c core.pager=cat -C <dir>`. A repository's own config can name a program
@@ -758,6 +1004,11 @@ hxast runs the `git` program. It does not use a git library.
   `last_update` / `set_last_update`, and `count_asts` / `count_snapshots` for `status` and the UI.
 - **`write_atomic`**: writes to `<name>.tmp.<pid>.<thread>`, then `rename`s. Readers (the UI, another
   process) never see half a file.
+- **v2:**
+  - `deflate_text` / `inflate_text` compress the trees (5.2).
+  - `put_snapshot_delta(commit, base, set, removed, ignored, depth)` and `snapshot_depth()` store snapshots
+    as changes. `get_snapshot` resolves the chain (5.4).
+  - `get_cached` / `put_cached(kind, key, data)` keep derived results, such as `changes/`.
 
 ### 6.4 Engine
 
@@ -774,6 +1025,15 @@ hxast runs the `git` program. It does not use a git library.
   threads. Thread `t` takes items `t, t+n, t+2n, ...`, so no shared queue or lock is needed. Errors are
   counted, and the first message is reported as "`k` file(s) failed".
 - Duplicate contents (same blob id at two paths) are parsed once.
+- **v2:** `update` is split into three parts (4.1):
+  - **`plan_update()`** returns an **`UpdatePlan`**: the commit, the full snapshot, the delta against the
+    base (`set`, `removed_paths`) and the work list;
+  - the parse DAG, on Helios's `sanitize_dag`, `run_scheduler` and `ThreadPool`;
+  - **`publish_update()`**.
+
+  `plan_to_json` / `plan_from_json` write the plan for a cluster. `ensure_parsed(repo, store, items)`
+  parses given blobs on demand: old commits for change awareness, and `parse-batch`. `verify` treats a
+  damaged compressed file as a mismatch. `for_each_parallel` is still used by `verify`.
 
 #### `src/hooks.hpp` / `src/hooks.cpp` — automatic indexing
 
@@ -858,6 +1118,43 @@ Section 4.6 describes what it does. In the code:
   - `singular()` for simple plurals;
   - `has_word()`, which finds a name as a whole word in a line (for "where is it used");
   - `estimate_tokens()`, at 4 bytes per token.
+
+#### `src/resolve.hpp` / `src/resolve.cpp` — v2: precise links
+
+- **`Resolver(commit index, paths, go_module)`** builds lookup maps once per commit:
+  - Python module → file;
+  - Java class and package → files;
+  - folder → files;
+  - file name → paths;
+  - type name → classes.
+- **`resolve(from, name)`** and **`resolve_member(from, obj, member)`** return `{defs, known}`: the
+  definitions a plain name or an `obj.member` use in function `from` refers to, and whether the code states
+  it. They check, in order:
+  1. local scope and class members (`self`/`this`);
+  2. imports and aliases (`import_target` maps an import to a file);
+  3. same-package or same-folder files (`visible_files`);
+  4. stated variable types (`members_of_type`).
+- **`refers_to(user, def)`** → `Yes` / `No` / `Unknown` (4.8). It includes aliased imports
+  (`from .other import helper as other_helper`).
+- `members_of` also matches C++ methods defined outside their class (`int B::total() const`).
+
+#### `src/history.cpp` — v2: change awareness
+
+`RepoService` methods, in their own file:
+- `symbol_changes(rev)` (4.7, cached);
+- `symbol_history(rev, path, name, limit)`;
+- `files_with_errors(rev, limit)`.
+
+Helpers: `blob_symbols` / `blob_lines` read any blob's symbols and lines (parsing on demand),
+`definition_diff` builds the per-definition diff, and `line_diff` is a small LCS diff that lists removed
+lines before added ones.
+
+#### `src/mcp.hpp` / `src/mcp.cpp` — v2: MCP server
+
+**`run_mcp(repo, rev, jobs, pipeline, in, out)`** reads JSON-RPC lines and answers them (4.9).
+`McpServer::ready_commit()` indexes the current commit when needed. `call()` runs `get_context` (through
+`build_context`) or one of the bot's tools (through `Bot::run_tool_on`, so the bot and MCP share one
+implementation). It turns tool failures into `isError` results.
 
 ### 6.6 Web server and UI
 
@@ -1050,7 +1347,11 @@ CSS, HTML and one script.
 
 ### 6.8 Tests
 
-#### `tests/e2e.sh` — the incremental promise, through the CLI (15 checks)
+#### `tests/e2e.sh` — the incremental promise, through the CLI (25 checks)
+
+**v2 adds:** `changes` after an edit, a revert and a rename; `history` back to the first commit; `errors`;
+a damaged compressed AST caught by `verify` (and passing again once restored); snapshot deltas over 35
+commits (chains stay below 32, a full snapshot is written again, old commits still read correctly).
 
 It creates a temporary repository, installs the hooks, and makes commits. Every check reads the output that
 the hook prints:
@@ -1067,7 +1368,10 @@ the hook prints:
 10. **v1:** `hxast context "Where is greet defined?"` puts `def greet(name):` in the pack.
 11. Corrupting a stored AST makes `verify` fail.
 
-#### `tests/server.sh` — the web server and the bot (100 checks)
+#### `tests/server.sh` — the web server and the bot (106 checks)
+
+**v2 adds:** `/changes` with symbol changes and diffs, `/history`, `/errors`, the history and commit sections
+of context packs, and the 13 tools.
 
 It starts `mock_llm` and `hxast serve` on free ports and drives them with `curl` and `jq`:
 
@@ -1107,6 +1411,31 @@ It starts `mock_llm` and `hxast serve` on free ports and drives them with `curl`
   thought signature sent back untouched, schemas accepted, 429 waited out, a blocked prompt reported, a bad
   key reported. Also checked: Claude is preferred when both keys are set, and `HXAST_PROVIDER` and
   `HXAST_MODEL` override the defaults.
+
+#### `tests/links.sh` — v2: symbols in every language and precise links (23 checks)
+
+One repository with Python, TypeScript, JavaScript, Go, C++ and Java files where definitions share names on
+purpose: two `helper`s, two `format`s, two `Add`s, `A::total` and `B::total`. It checks the symbols of each
+language (qualified names, fields, docs, imports with aliases, packages, stated types, fingerprints). Then it
+checks that each caller and callee resolves to the right definition, and that everyday words in a question
+stay near the specific ones.
+
+#### `tests/mcp.sh` — v2: the MCP server (20 checks)
+
+Pipes JSON-RPC lines into `hxast mcp` and checks:
+- the handshake and version negotiation, and that notifications get no reply;
+- the 14 tools and their schemas, and that `get_context` holds the definition and its caller;
+- `find_users`; a bad path as a tool error;
+- error codes for an unknown tool, bad JSON and an unknown method;
+- `ping` and batches;
+- that a new commit is indexed on the next call.
+
+#### `tests/cluster.sh` — v2: indexing on a real Helios cluster (5 checks)
+
+Writes a plan with 4 batches and checks that `tasks.json` has 5 tasks with `publish` depending on all of
+them. It runs `master_node` with two `worker_node`s, then checks that the commit is indexed and equals a
+fresh parse. Then it checks that a later plan holds only the change, and that `publish` refuses when a batch
+did not run. It skips itself when Helios's ports are taken.
 
 #### `tests/mock_llm.cpp` — a fake Claude and Gemini API
 
@@ -1205,7 +1534,9 @@ status 400 (bad input), 403 (token or Host), 404 (not found), 409 (commit not in
 | GET | `/api/repos/{id}/info` | — | same as above, without `id` |
 | GET | `/api/repos/{id}/head` | — | `{sha, short, subject, indexed}` |
 | GET | `/api/repos/{id}/commits` | `limit` (default 40, max 200) | newest first: `{sha, short, author, date, subject, indexed}` |
-| GET | `/api/repos/{id}/changes` | `rev` | `{commit, files: [{status, path}]}` from `git diff-tree` |
+| GET | `/api/repos/{id}/changes` | `rev` | `{commit, files: [{status, path}]}` from `git diff-tree`; **v2:** each file also has `symbols` (added / removed / modified / renamed / moved, with `diff`), plus `subject` and `counts` |
+| GET | `/api/repos/{id}/history` (**v2**) | `rev`, `path`, `name`, `limit` | `{q, kind, path, line, events: [{commit, short, date, author, subject, change, path, line, diff}]}` |
+| GET | `/api/repos/{id}/errors` (**v2**) | `rev` | `{total, files: [{path, lines, text}]}` |
 | GET | `/api/repos/{id}/diff` | `from`, `to` (both indexed) | `{from, to, added, modified, removed}` |
 | GET | `/api/repos/{id}/tree` | `rev` | `{commit, files: [{path, lang}]}` |
 | GET | `/api/repos/{id}/file` | `rev`, `path` | `{path, lang, oid, size, truncated, source}` |
@@ -1229,16 +1560,22 @@ history from `HEAD`. Each result is plain text of at most 12,000 characters.
 
 | Tool | Inputs (defaults) | Backed by | Use it for |
 |---|---|---|---|
-| `list_files` | `prefix`, `language` (`python` / `cpp` / `other`), `limit` (100, max 500) | `RepoService::list_files` (`git ls-tree`) | The layout; finding non-code files |
+| `list_files` | `prefix`, `language` (`python` / `cpp` / `javascript` / `typescript` / `tsx` / `java` / `go` / `other`), `limit` (100, max 500) | `RepoService::list_files` (`git ls-tree`) | The layout; finding non-code files |
 | `file_overview` | `path` | `symbols_of` (`.sym.json`) | What a file defines and imports, with lines (v1: with signatures and doc lines) |
 | `get_ast` | `path`, `max_depth` (4, max 12), `max_lines` (150, max 400) | `outline_text` (stored AST) | Exact structure: parameters, statement order |
 | `find_symbol` | `name`, `kind`, `limit` (20) | `find_symbols` (symbol table) | "Where is X defined?" |
-| `find_users` (**v1**) | `name`, `limit` (20, max 100) | `users_of` (the `u` lists) | "Who calls X?" (matched by name) |
+| `find_users` (**v1**) | `name`, **v2:** `path`, `limit` (20, max 100) | `users_of` (the `u` lists; v2: through the `Resolver`) | "Who calls X?" (v2: each result `exact` or `by name`; users of another same-named definition are left out) |
 | `find_importers` | `module`, `limit` (30) | `find_importers` (import table) | "Who uses this module or header?" |
 | `read_file` | `path`, `start_line` (1), `end_line` (end; at most 200 lines per call) | `read_lines` (blob text) | Reading code; works for any text file |
 | `search_text` | `query` (literal, case-sensitive), `limit` (30, max 100) | `search_text` (`git grep`) | Strings, comments, config keys, docs |
 | `recent_commits` | `limit` (10, max 50) | `commits` (`git log`) | History |
 | `changed_files` | `commit` (default: the current one) | `changed_files` (`git diff-tree`) | "What did this commit touch?" |
+| `commit_changes` (**v2**) | `commit` (default: the current one) | `symbol_changes` (4.7) | "What did this commit do?", by function and class |
+| `symbol_history` (**v2**) | `name`, `path` (optional) | `symbol_history` (4.7) | "When / why / who changed X?", "Which commit fixed X?" |
+| `files_with_errors` (**v2**) | — | `files_with_errors` | "Which files do not parse?" |
+
+**v2:** the same 13 tools, plus `get_context`, are served over MCP (4.9). `Bot::run_tool_on(repo, …)` runs
+a tool without a model, so the bot and the MCP server share one implementation.
 
 ---
 
@@ -1250,6 +1587,12 @@ history from `HEAD`. Each result is plain text of at most 12,000 characters.
 | **CMake** + **FetchContent** + **CTest** | 3.22+ (4.3 here) | Build system | Downloads pinned sources, compiles only the C files needed, embeds the UI, runs tests | `CMakeLists.txt` |
 | **tree-sitter** | runtime v0.27.0 | C parsing library | Fast, error-tolerant, one API for many languages | `ast.cpp` |
 | **tree-sitter-python** / **tree-sitter-cpp** | v0.25.0 / v0.23.4 | Generated grammars (`parser.c` + `scanner.c`) | Python and C/C++ support | linked into `hxast` |
+| **tree-sitter-javascript** / **-typescript** (+ tsx) / **-java** / **-go** (v2) | v0.25.0 / v0.23.2 / v0.23.5 / v0.25.0 | Generated grammars | JavaScript, TypeScript, TSX, Java and Go | linked into `hxast` |
+| **Helios DAG engine** (v2) | this repository's `src/`, `include/` | The parent project: DAG scheduler (3-colour DFS cycle removal, priority Kahn), thread pool, ZeroMQ master/worker | Runs the indexing DAG in-process, and on a cluster unmodified | `indexer.cpp`, `helios_core`, `master_node`/`worker_node` |
+| **zlib** (v2) | system | Compression library | 5–7× smaller stored trees | `store.cpp` |
+| **ZeroMQ** + **cppzmq** (v2, optional) | 4.3 | Messaging library | What the Helios master and workers talk over (ports 5555–5558) | `master_node`, `worker_node` |
+| **MCP** (v2) | protocol 2024-11-05 … 2025-11-25 | JSON-RPC 2.0 protocol for AI clients' tools | Claude Code, Claude Desktop and IDEs can use the index | `mcp.cpp` |
+| **Docker** + **GitHub Actions** (v2) | Ubuntu 24.04 image | Containers and CI | A Linux build that runs every test; CI on Linux and macOS | `Dockerfile`, `.github/workflows/hxast.yml` |
 | **Git** (the program) | 2.39 here | Version control | Source of truth: commits, blob ids, file contents, history, search | `git.cpp`, `repo_service.cpp`, `server.cpp` |
 | **nlohmann/json** | 3.12.0 | JSON for C++ | Read and write every JSON file and API body | everywhere except AST writing |
 | **cpp-httplib** | 0.23.1 | Single-header HTTP server and client | Web UI server, streaming chat, calls to model APIs | `server.cpp`, `http_json.cpp`, `mock_llm.cpp` |
@@ -1275,7 +1618,10 @@ More on the choices that matter most:
   | Command | Used for |
   |---|---|
   | `rev-parse` | open a repository; turn `HEAD` / a branch / `HEAD~1` into a commit id |
-  | `ls-tree -r -z --full-tree` | list a commit's files with blob ids (the change detector) |
+  | `ls-tree -r -z --full-tree` | list a commit's files with blob ids (the first index of a repository) |
+  | `diff-tree -r -z --raw --no-renames` (v2) | the files that differ from the last indexed commit (the change detector) |
+  | `diff-tree -r -z --raw -M` (v2) | a commit's changed files with old and new blob ids, renames found (change awareness) |
+  | `log --follow -M --raw` (v2) | one file's history through renames (history of a definition) |
   | `cat-file --batch` | read file contents by blob id |
   | `log` | commit list, subjects, authors |
   | `diff-tree --name-status -r --root` | files a commit touched |
@@ -1299,9 +1645,12 @@ API. These measures are in place:
 
 | Risk | Measure | Where |
 |---|---|---|
-| Other machines reach the server | Listens on `127.0.0.1` only | `server.cpp` |
+| Other machines reach the server | Listens on `127.0.0.1` by default. v2: `--bind` another address only on request (containers); then the per-run token alone guards the API, and the server prints a warning | `server.cpp` |
 | A website in your browser calls the local API | Random per-run token required in `X-HX-Token` | `server.cpp`, UI `api()` |
-| DNS rebinding | `Host` must be `127.0.0.1:<port>` or `localhost:<port>` | `server.cpp` |
+| DNS rebinding | `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (when bound to loopback) | `server.cpp` |
+| An MCP client misuses the tools (v2) | stdio only (no network listener); every tool is read-only and goes through the same path checks; tool failures are results, not crashes | `mcp.cpp` |
+| Cluster scripts (v2) | Paths are absolute and shell-quoted; Helios's worker only runs plain script names fetched from its master | `main.cpp` (plan-helios) |
+| A git child keeps another child's pipe open (v2) | Child startup is serialised; git readers are started before the Helios pool | `git.cpp`, `indexer.cpp` |
 | Clickjacking, content sniffing, leaking URLs | `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, strict CSP | `server.cpp` |
 | A repository's config runs a program | `core.fsmonitor=false`, `core.pager=cat` on every git call | `git.cpp` |
 | Shell injection | git is started with an argument array; no shell | `git.cpp` |
@@ -1323,9 +1672,10 @@ under `~/.hxast/repos`.
 
 **Threads.**
 
-- Indexing uses up to `-j` threads (default: CPU cores, at most 8). Each thread owns its own `BlobReader` and
-  `AstBuilder`, because neither is thread-safe. Workers share only a few atomic counters and an error slot
-  under a mutex. Each one writes different files.
+- Indexing uses up to `-j` threads (default: CPU cores, at most 8). v2: the threads are the Helios
+  `ThreadPool`. Each parse task borrows one of `jobs` (reader, parser) pairs started beforehand, because
+  neither is thread-safe. Tasks share only a few atomic counters and an error slot under a mutex. Each one
+  writes different files. One Helios DAG runs at a time per process (Helios has one global pool).
 - The server handles requests on 8 threads. Per repository, one `update` runs at a time (`index_mu_`), and
   the caches are behind `cache_mu_`.
 
@@ -1348,17 +1698,23 @@ bot, a tool error goes back to the model as text instead of stopping the chat.
 
 **Known gaps.**
 
-- Listing a commit costs O(number of files) every time. Only parsing is O(changed files).
-- Only Python and C/C++. C uses the C++ grammar. Heavy macro or template code can produce `ERROR` nodes (the
-  UI marks them).
+- v2: listing follows the change (`git diff-tree` against the last indexed commit). Only the first index
+  of a repository, or one after `--force`, lists every file.
+- Seven languages. C uses the C++ grammar. Heavy macro or template code can produce `ERROR` nodes (the UI
+  marks them).
+- Links follow what the code states (4.8). A method called on a value of unstated type is linked by name and
+  marked so; dynamic imports, reflection and macros are not followed.
+- The index covers commits, not uncommitted edits (also over MCP).
+- On a cluster, workers need a shared disk, because the index is in the repository's `.git` folder.
 - There is no lock between two separate processes running `update` at the same moment (for example a hook
   and the UI). Atomic writes keep every file whole, so the worst case is duplicated work.
 - Hooks call `hxast` by its absolute path. If the binary moves, auto-indexing silently stops (the commit
   still succeeds because of `|| true`). Run `hxast install-hook --force` again.
 - There is no parse timeout, and the memory caches drop the smallest commit id rather than the least
   recently used.
-- The context builder links code by name only, matches question words literally, and estimates tokens. It
-  cannot yet answer from history ("which commit fixed X") or list files with syntax errors (4.6).
+- The context builder matches question words literally (with prefixes for abbreviations, and with
+  everyday words held back) and estimates tokens. v2 removed the v1 gaps: links are precise (4.8), and
+  history and syntax errors are in the packs (4.7).
 - Model answers are not streamed word by word; each step's text arrives at once. Small free-tier models
   are weaker at multi-step lookups.
 
@@ -1367,17 +1723,21 @@ bot, a tool error goes back to the model as text instead of stopping the chat.
 ## 12. Testing
 
 ```bash
-ctest --test-dir ast_v1/build --output-on-failure      # both suites, about 10 seconds
-bash ast_v1/tests/e2e.sh    ast_v1/build/hxast                         # one suite directly
-bash ast_v1/tests/server.sh ast_v1/build/hxast ast_v1/build/mock_llm
-bash ast_v1/tests/eval/coverage.sh ast_v1/build/hxast ~/hxast-sample   # packs vs. expected facts, no model
+ctest --test-dir ast_v2/build --output-on-failure      # all suites, about 30 seconds
+bash ast_v2/tests/e2e.sh    ast_v2/build/hxast                         # one suite directly
+bash ast_v2/tests/server.sh ast_v2/build/hxast ast_v2/build/mock_llm
+bash ast_v2/tests/eval/coverage.sh ast_v2/build/hxast ~/hxast-sample   # packs vs. expected facts, no model
+docker build -f ast_v2/Dockerfile .                                    # all suites again, on Linux
 ```
 
 | Suite | Proves | How |
 |---|---|---|
-| `e2e` (15 checks) | Only new content is parsed (edit, revert, rename, delete, add); the index equals a fresh parse; corruption is detected; v1: `hxast context` | Real git commits in a temporary repository, with the hooks installed |
-| `server` (100 checks) | Access control, every API route, incremental indexing via the API, the bot loop with both providers, hooks from the UI, no-key mode; v1: symbol fields, context packs, focus, the three modes | `hxast serve` + `mock_llm` + `curl` + `jq` |
-| `tests/eval/coverage.sh` (v1, not in CTest) | How many context packs hold the facts their answer needs (28/30 now) | `/context` + `jq`; no model |
+| `e2e` (25 checks) | Only new content is parsed (edit, revert, rename, delete, add); the index equals a fresh parse; corruption is detected; v1: `hxast context`; v2: changes, history, errors, compressed trees, snapshot chains | Real git commits in a temporary repository, with the hooks installed |
+| `links` (v2, 23 checks) | Symbols in every language; each caller and callee resolves to the right one of two same-named definitions; everyday words | A six-language repository + `hxast context --json` + `jq` |
+| `server` (106 checks) | Access control, every API route, incremental indexing via the API, the bot loop with both providers, hooks from the UI, no-key mode; v1: symbol fields, context packs, focus, the three modes; v2: changes, history, errors, 13 tools | `hxast serve` + `mock_llm` + `curl` + `jq` |
+| `mcp` (v2, 20 checks) | The MCP protocol, the tools, errors, indexing on demand | JSON-RPC lines piped into `hxast mcp` |
+| `cluster` (v2, 5 checks; needs ZeroMQ) | A plan runs on a real Helios master with two workers and equals a fresh parse; deltas; publish refuses missing batches | `plan-helios` + `master_node` + `worker_node` |
+| `tests/eval/coverage.sh` (v1, not in CTest) | How many context packs hold the facts their answer needs: 30/30 on the sample repository (about 280 tokens each), 12/12 on nanoGPT | `/context` + `jq`; no model |
 | `tests/eval/run_eval.sh` (v1, not in CTest) | Correct answers, tokens, model calls and time per mode, with a real model | a real key; free-tier friendly pacing |
 
 The tests use only temporary folders and the mock server. They need no API key and no network after the
@@ -1410,3 +1770,9 @@ response formats, so the first real-key run is the final check of the bot.
 | **NDJSON** | Newline-delimited JSON: one JSON object per line, good for streaming |
 | **Access token** | The random value in the `serve` URL that every API call must carry. Not related to model "tokens" |
 | **Model tokens** | The units a language model counts text in. The chat shows tokens in and out per answer |
+| **Qualified name** (v2) | A definition's name with its containers: `Cart.subtotal`, `Ledger::record` |
+| **Fingerprint** (v2) | A hash of a definition's source (`h`). Equal fingerprints mean unchanged code |
+| **Exact / by name** (v2) | Whether a link between two definitions follows the code's imports and scopes, or only shares a name |
+| **Snapshot delta** (v2) | A snapshot stored as changes (`set`, `del`) to an earlier one (`base`) |
+| **DAG** (v2) | Directed acyclic graph: tasks with dependencies and no cycles, what Helios schedules |
+| **MCP** (v2) | Model Context Protocol: how AI clients discover and call a program's tools |

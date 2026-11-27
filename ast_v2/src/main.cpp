@@ -1,5 +1,5 @@
-// hxast v1: keep an AST index of a git repository up to date, parsing only what changed, and use it to
-// give the repository bot the right code for each question.
+// hxast v2: keep an AST index of a git repository up to date, parsing only what changed (on the Helios DAG
+// engine), and use it to give the repository bot, the web UI and MCP clients the right code for each question.
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -32,13 +32,20 @@ namespace {
 
 constexpr const char* kPipelineId = HXAST_PIPELINE_ID;
 
-const char* kUsage = R"(hxast v1: an AST index of a git repository that updates itself on every commit.
+const char* kUsage = R"(hxast v2: an AST index of a git repository that updates itself on every commit.
 
 usage: hxast [-C <repo>] <command> [options]
 
-commands:
-  update          Index a commit (default HEAD). Only files whose content has no stored
-                  AST yet are parsed. Also available as 'index'.
+index
+  update          Index a commit (default HEAD). Only file contents with no stored AST are parsed; the
+                  work runs as a Helios DAG (parse batches, then publish). Also available as 'index'.
+  status          Show what is indexed.
+  verify          Parse every file again from scratch and check it matches the index.
+  install-hook    Install git hooks (post-commit, post-merge, post-rewrite) that run 'update' automatically.
+  bench           Measure this repository on a scratch index: cold index, each of the last --commits
+                  commits (default 10), a no-op update, storage, loading for the bot, one context pack.
+
+read the index
   show <path>     Print the AST of a file at an indexed commit as an outline.
   changes         Functions, classes and fields that a commit (--rev, default HEAD) added, removed,
                   modified, renamed or moved, with small diffs.
@@ -48,14 +55,25 @@ commands:
   context <question>
                   Print the code the bot would get for a question, picked from the AST index.
                   No model and no network are needed.
-  status          Show what is indexed.
-  verify          Parse every file again from scratch and check it matches the index.
+
+serve it
   serve           Start the web UI and the repository bot on http://127.0.0.1 (see below).
+  mcp             Serve the index to an MCP client (Claude Code, Claude Desktop, IDEs) on stdin/stdout:
+                  get_context plus the bot's 13 read-only tools. New commits are indexed on demand.
+                    claude mcp add hxast -- /path/to/hxast -C /path/to/repo mcp
   doctor [folder ...]
                   Check what the bot and the index need: git, the settings, the model key, the network, the
                   model name (with one tiny test question), and that each given repository indexes and verifies.
-  install-hook    Install git hooks (post-commit, post-merge, post-rewrite) that run
-                  'update' automatically.
+
+run on a Helios cluster
+  plan-helios <folder>
+                  Write the indexing job of a commit for an unmodified Helios master and workers: tasks.json
+                  (parse batches, then publish) and one script per task. Workers need the repository and
+                  hxast at the same paths (a shared disk).
+  parse-batch <file>
+                  Parse one batch of a plan (what each Helios task runs).
+  publish <plan.json>
+                  Publish a planned commit once its batches are parsed (the last Helios task).
 
 options:
   -C <dir>        Run as if started in <dir>.
@@ -63,14 +81,18 @@ options:
   -j <n>          Parser threads (default: number of cores, at most 8).
   --force         update: index again even if the commit is already indexed.
                   install-hook: overwrite hooks that were not written by hxast.
-  --json          show: print the raw JSON instead of the outline. context: print the pack as JSON.
+  --json          show: print the raw JSON instead of the outline. context, changes, history: print JSON.
   --port <n>      serve: port to listen on (default 8787, 0 = any free port).
+  --bind <addr>   serve: address to listen on (default 127.0.0.1; 0.0.0.0 in a container).
   --open          serve: open the UI in your browser.
   --focus <path[:line[-line]]>
                   context: act as if this code were selected in the UI.
   --budget <n>    context: token budget of the pack (default 6000).
+  --batches <n>   plan-helios: number of parse tasks (default: about 200 file contents each).
+  --commits <n>   bench: commits to replay after the cold index (default 10).
 
-Languages: Python (.py .pyi) and C/C++ (.c .h .cc .cpp .cxx .hh .hpp .hxx).
+Languages: Python (.py .pyi), C/C++ (.c .h .cc .cpp .cxx .hh .hpp .hxx), JavaScript (.js .mjs .cjs .jsx),
+TypeScript (.ts .mts .cts .tsx), Java (.java) and Go (.go).
 The index lives in <git dir>/hxast/ and is never committed.
 
 serve: the UI asks you for a repository. The bot needs a key in the environment:

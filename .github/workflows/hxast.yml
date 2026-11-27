@@ -1,0 +1,58 @@
+# hxast v2: build and run every test on Linux and macOS, and build the Docker image (which runs the tests
+# again inside it, including a real Helios cluster run).
+name: hxast
+
+on:
+  push:
+    paths: ["ast_v2/**", "src/**", "include/**", ".github/workflows/hxast.yml"]
+  pull_request:
+    paths: ["ast_v2/**", "src/**", "include/**", ".github/workflows/hxast.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake libssl-dev zlib1g-dev libzmq3-dev cppzmq-dev jq
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install zeromq cppzmq
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+      - name: Configure
+        run: cmake -S ast_v2 -B ast_v2/build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build ast_v2/build --parallel 4
+      - name: Test
+        run: |
+          git config --global user.email ci@hxast
+          git config --global user.name ci
+          ctest --test-dir ast_v2/build --output-on-failure
+
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image (runs the tests inside)
+        run: docker build -f ast_v2/Dockerfile -t hxast:ci .
+      - name: Smoke test
+        run: |
+          docker run --rm hxast:ci --help | grep -q "hxast v2"
+          git config --global user.email ci@hxast && git config --global user.name ci
+          mkdir -p /tmp/r && cd /tmp/r && git init -q && printf 'def hello():\n    return 1\n' > a.py && git add -A && git commit -qm one
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
+                        '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find_symbol","arguments":{"name":"hello"}}}' \
+            | docker run --rm -i -v /tmp/r:/repos/r hxast:ci -C /repos/r mcp | grep -q "hello  a.py"

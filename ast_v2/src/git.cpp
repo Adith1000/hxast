@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <mutex>
 #include <stdexcept>
 
 #include <fcntl.h>
@@ -13,18 +14,34 @@ namespace hx {
 
 // ---------------------------------------------------------------- Subprocess
 
-Subprocess::Subprocess(const std::vector<std::string>& argv) {
-  int to_child[2], from_child[2];
-  if (pipe(to_child) != 0 || pipe(from_child) != 0) throw std::runtime_error("pipe() failed");
-  // The parent's ends must not leak into later children, or a closed stdin
-  // would never reach EOF in the child that should see it.
-  fcntl(to_child[1], F_SETFD, FD_CLOEXEC);
-  fcntl(from_child[0], F_SETFD, FD_CLOEXEC);
+namespace {
+// Starting children is serialised. Between pipe() and the parent closing the child's ends, another thread's
+// fork would copy these pipe ends into its own child: a long-lived `git cat-file` could then hold this child's
+// stdin (or stdout) open, so a close would never reach EOF and both sides could wait forever.
+std::mutex& spawn_mutex() {
+  static std::mutex m;
+  return m;
+}
+}  // namespace
 
+Subprocess::Subprocess(const std::vector<std::string>& argv) {
   std::vector<std::string> storage = argv;
   std::vector<char*> cargv;
   for (auto& s : storage) cargv.push_back(s.data());
   cargv.push_back(nullptr);
+
+  std::lock_guard<std::mutex> lock(spawn_mutex());
+  int to_child[2], from_child[2];
+  if (pipe(to_child) != 0) throw std::runtime_error("pipe() failed");
+  if (pipe(from_child) != 0) {
+    close(to_child[0]);
+    close(to_child[1]);
+    throw std::runtime_error("pipe() failed");
+  }
+  // The parent's ends must not leak into later children, or a closed stdin
+  // would never reach EOF in the child that should see it.
+  fcntl(to_child[1], F_SETFD, FD_CLOEXEC);
+  fcntl(from_child[0], F_SETFD, FD_CLOEXEC);
 
   pid_ = fork();
   if (pid_ < 0) throw std::runtime_error("fork() failed");
