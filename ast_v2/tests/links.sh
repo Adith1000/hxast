@@ -113,4 +113,9 @@ eq "python: run uses util's helper"         "$(uses pkg/main.py:15)" '["helper@p
 eq "python: run2 uses other's helper"       "$(uses pkg/main.py:18)" '["helper@pkg/other.py"]'
 eq "typescript: show uses util.ts format"   "$(uses web/app.ts:3)" '["format@web/util.ts"]'
 
+# ---------------------------------------------------------------- everyday words in questions
+focus_paths() { "$HX" context --json "$1" 2>/dev/null | jq -c '[.items[] | select(.section=="focus") | .path] | unique'; }
+eq "an everyday word next to a specific one stays in its file" "$(focus_paths 'How does the Shop total work?')" '["pkg/main.py"]'
+eq "an everyday word alone still finds code"   "$(focus_paths 'What does total return?')" '["eng/a.cpp","eng/a.hpp","eng/b.cpp","eng/b.hpp","pkg/main.py"]'
+
 echo "ALL PASSED"

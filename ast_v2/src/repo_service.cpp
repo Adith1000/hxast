@@ -262,7 +262,7 @@ const SnapshotFile& RepoService::indexed_file(const Snapshot& snap, const std::s
   auto it = std::lower_bound(snap.files.begin(), snap.files.end(), path,
                              [](const SnapshotFile& f, const std::string& p) { return f.path < p; });
   if (it == snap.files.end() || it->path != path) {
-    throw NotFound("'" + path + "' is not an indexed file at this commit (only Python and C/C++ files are indexed)");
+    throw NotFound("'" + path + "' is not an indexed file at this commit (indexed: Python, C/C++, JavaScript/TypeScript, Java and Go)");
   }
   return *it;
 }

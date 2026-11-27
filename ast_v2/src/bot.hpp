@@ -47,6 +47,8 @@ class Bot {
     bool ok = true;
   };
   ToolResult run_tool(const std::string& rev, const std::string& name, const nlohmann::json& input);
+  // The same tools without a model (hxast mcp).
+  static ToolResult run_tool_on(RepoService& repo, const std::string& rev, const std::string& name, const nlohmann::json& input);
 
  private:
   const LlmSettings& llm_;

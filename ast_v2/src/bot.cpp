@@ -51,8 +51,9 @@ std::string system_prompt(RepoService& repo, const std::string& rev, const Conte
   const bool tools = ctx.tools() && tool_rounds > 0;
   std::ostringstream out;
   out << "You are the built-in assistant for one git repository. You answer questions about its code as it was at the "
-         "commit described below. The repository has been parsed into syntax trees: every Python and C/C++ file has "
-         "a tree, a list of definitions (functions, classes and so on) and a list of imports or includes. "
+         "commit described below. The repository has been parsed into syntax trees: every Python, C/C++, "
+         "JavaScript/TypeScript, Java and Go file has a tree, a list of definitions (functions, classes and so on) "
+         "and a list of imports or includes. "
       << (tools ? "Use the tools to look things up. " : "")
       << "Do not guess file contents or line numbers.\n\nHow to work:\n";
   if (ctx.packs()) {
@@ -97,12 +98,13 @@ std::string first_line(const std::string& s, size_t n) {
 }  // namespace
 
 json Bot::tool_specs() {
-  json lang_enum = {{"type", "string"}, {"enum", {"python", "cpp", "other"}},
+  json lang_enum = {{"type", "string"}, {"enum", {"python", "cpp", "javascript", "typescript", "tsx", "java", "go", "other"}},
                     {"description", "Only files of this language. 'other' means files that are not indexed."}};
   return json::array({
       tool("list_files",
            "List files in the repository at the current commit, optionally under a folder prefix or of one language. "
-           "Use it to learn the layout. Python and C/C++ files are indexed (they have syntax trees and symbols); "
+           "Use it to learn the layout. Python, C/C++, JavaScript/TypeScript, Java and Go files are indexed (they have "
+           "syntax trees and symbols); "
            "other files can be read with read_file and searched with search_text.",
            {{"prefix", {{"type", "string"}, {"description", "Only paths starting with this, e.g. 'src/'."}}},
             {"language", lang_enum},
@@ -139,8 +141,9 @@ json Bot::tool_specs() {
             {"limit", {{"type", "integer"}, {"description", "Maximum results (default 20, at most 100)."}}}},
            json::array({"name"})),
       tool("find_importers",
-           "List the files that import a Python module or #include a header whose name contains the given text.",
-           {{"module", {{"type", "string"}, {"description", "Module or header name, e.g. 'os.path' or 'scheduler.hpp'."}}},
+           "List the files that import a module or package (Python, JS/TS, Java, Go) or #include a header whose name "
+           "contains the given text.",
+           {{"module", {{"type", "string"}, {"description", "Module, package or header name, e.g. 'os.path', './util' or 'scheduler.hpp'."}}},
             {"limit", {{"type", "integer"}, {"description", "Maximum results (default 30, at most 100)."}}}},
            json::array({"module"})),
       tool("read_file",
@@ -180,13 +183,13 @@ json Bot::tool_specs() {
   });
 }
 
-Bot::ToolResult Bot::run_tool(const std::string& rev, const std::string& name, const json& in) {
+Bot::ToolResult Bot::run_tool_on(RepoService& repo, const std::string& rev, const std::string& name, const json& in) {
   ToolResult r;
   try {
     if (!in.is_object()) throw BadRequest("tool input must be an object");
     std::ostringstream out;
     if (name == "list_files") {
-      json j = repo_.list_files(rev, str_arg(in, "prefix"), str_arg(in, "language"), static_cast<size_t>(std::max(1, int_arg(in, "limit", 100))));
+      json j = repo.list_files(rev, str_arg(in, "prefix"), str_arg(in, "language"), static_cast<size_t>(std::max(1, int_arg(in, "limit", 100))));
       out << j["total"].get<size_t>() << " matching files";
       if (j["files"].size() < j["total"].get<size_t>()) out << " (showing " << j["files"].size() << ")";
       out << "\n";
@@ -195,7 +198,7 @@ Bot::ToolResult Bot::run_tool(const std::string& rev, const std::string& name, c
       }
     } else if (name == "file_overview") {
       std::string path = str_arg(in, "path", true);
-      json s = repo_.symbols_of(rev, path);
+      json s = repo.symbols_of(rev, path);
       out << path << "\n";
       out << "Definitions (" << s["symbols"].size() << "):\n";
       for (const json& d : s["symbols"]) {
@@ -209,10 +212,10 @@ Bot::ToolResult Bot::run_tool(const std::string& rev, const std::string& name, c
       out << "Imports (" << s["imports"].size() << "):\n";
       for (const json& i : s["imports"]) out << "  L" << i["l"].get<int>() << "  " << i["m"].get<std::string>() << "\n";
     } else if (name == "get_ast") {
-      out << repo_.outline_text(rev, str_arg(in, "path", true), int_arg(in, "max_depth", 4),
+      out << repo.outline_text(rev, str_arg(in, "path", true), int_arg(in, "max_depth", 4),
                                 static_cast<size_t>(std::clamp(int_arg(in, "max_lines", 150), 10, 400)));
     } else if (name == "find_symbol") {
-      json j = repo_.find_symbols(rev, str_arg(in, "name", true), str_arg(in, "kind"), static_cast<size_t>(std::max(1, int_arg(in, "limit", 20))));
+      json j = repo.find_symbols(rev, str_arg(in, "name", true), str_arg(in, "kind"), static_cast<size_t>(std::max(1, int_arg(in, "limit", 20))));
       out << j["total"].get<size_t>() << " matches";
       if (j["results"].size() < j["total"].get<size_t>()) out << " (showing " << j["results"].size() << ")";
       out << "\n";
@@ -221,7 +224,7 @@ Bot::ToolResult Bot::run_tool(const std::string& rev, const std::string& name, c
             << ":" << m["line"].get<int>() << "\n";
       }
     } else if (name == "find_users") {
-      json j = repo_.users_of(rev, str_arg(in, "name", true), static_cast<size_t>(std::clamp(int_arg(in, "limit", 20), 1, 100)),
+      json j = repo.users_of(rev, str_arg(in, "name", true), static_cast<size_t>(std::clamp(int_arg(in, "limit", 20), 1, 100)),
                               str_arg(in, "path"));
       out << j["total"].get<size_t>() << " functions use " << j["name"].get<std::string>();
       if (j["results"].size() < j["total"].get<size_t>()) out << " (showing " << j["results"].size() << ")";
@@ -231,33 +234,33 @@ Bot::ToolResult Bot::run_tool(const std::string& rev, const std::string& name, c
             << ":" << m["line"].get<int>() << "  (" << m.value("match", "by name") << ")\n";
       }
     } else if (name == "find_importers") {
-      json j = repo_.find_importers(rev, str_arg(in, "module", true), static_cast<size_t>(std::max(1, int_arg(in, "limit", 30))));
+      json j = repo.find_importers(rev, str_arg(in, "module", true), static_cast<size_t>(std::max(1, int_arg(in, "limit", 30))));
       out << j["total"].get<size_t>() << " imports match\n";
       for (const json& m : j["results"]) {
         out << m["path"].get<std::string>() << ":" << m["line"].get<int>() << "  imports " << m["import"].get<std::string>() << "\n";
       }
     } else if (name == "read_file") {
-      out << repo_.read_lines(rev, str_arg(in, "path", true), int_arg(in, "start_line", 1), int_arg(in, "end_line", 0), 200);
+      out << repo.read_lines(rev, str_arg(in, "path", true), int_arg(in, "start_line", 1), int_arg(in, "end_line", 0), 200);
     } else if (name == "search_text") {
-      json j = repo_.search_text(rev, str_arg(in, "query", true), static_cast<size_t>(std::max(1, int_arg(in, "limit", 30))));
+      json j = repo.search_text(rev, str_arg(in, "query", true), static_cast<size_t>(std::max(1, int_arg(in, "limit", 30))));
       out << j["results"].size() << " matches" << (j["limited"].get<bool>() ? " (more exist)" : "") << "\n";
       for (const json& m : j["results"]) {
         out << m["path"].get<std::string>() << ":" << m["line"].get<int>() << ": " << m["text"].get<std::string>() << "\n";
       }
     } else if (name == "recent_commits") {
-      json arr = repo_.commits(static_cast<size_t>(std::clamp(int_arg(in, "limit", 10), 1, 50)));
+      json arr = repo.commits(static_cast<size_t>(std::clamp(int_arg(in, "limit", 10), 1, 50)));
       for (const json& c : arr) {
         out << c["short"].get<std::string>() << "  " << c["date"].get<std::string>().substr(0, 10) << "  "
             << c["author"].get<std::string>() << "  " << c["subject"].get<std::string>() << "\n";
       }
     } else if (name == "changed_files") {
       std::string commit = str_arg(in, "commit");
-      json j = repo_.changed_files(commit.empty() ? rev : commit);
+      json j = repo.changed_files(commit.empty() ? rev : commit);
       out << j["files"].size() << " files in " << j["commit"].get<std::string>().substr(0, 7) << "\n";
       for (const json& f : j["files"]) out << f["status"].get<std::string>() << "  " << f["path"].get<std::string>() << "\n";
     } else if (name == "commit_changes") {
       std::string commit = str_arg(in, "commit");
-      json c = repo_.symbol_changes(commit.empty() ? rev : commit);
+      json c = repo.symbol_changes(commit.empty() ? rev : commit);
       out << c["short"].get<std::string>() << "  " << c["subject"].get<std::string>() << "\n";
       for (const json& f : c["files"]) {
         out << f["status"].get<std::string>() << " " << f["path"].get<std::string>() << "\n";
@@ -271,11 +274,11 @@ Bot::ToolResult Bot::run_tool(const std::string& rev, const std::string& name, c
     } else if (name == "symbol_history") {
       std::string sname = str_arg(in, "name", true), path = str_arg(in, "path");
       if (path.empty()) {
-        json hits = repo_.find_symbols(rev, sname, "", 5);
+        json hits = repo.find_symbols(rev, sname, "", 5);
         if (hits["results"].empty()) throw NotFound("no definition named '" + sname + "' at this commit");
         path = hits["results"][0]["path"].get<std::string>();
       }
-      json h = repo_.symbol_history(rev, path, sname, 8);
+      json h = repo.symbol_history(rev, path, sname, 8);
       out << h["kind"].get<std::string>() << " " << h["q"].get<std::string>() << "  " << path << ":" << h["line"].get<int>() << "\n";
       for (const json& e : h["events"]) {
         out << e["short"].get<std::string>() << "  " << e["date"].get<std::string>().substr(0, 10) << "  " << e["change"].get<std::string>()
@@ -284,7 +287,7 @@ Bot::ToolResult Bot::run_tool(const std::string& rev, const std::string& name, c
       }
       if (h["events"].empty()) out << "no change found in the recent history of the file\n";
     } else if (name == "files_with_errors") {
-      json e = repo_.files_with_errors(rev, 50);
+      json e = repo.files_with_errors(rev, 50);
       out << e["total"].get<size_t>() << " file(s) with syntax errors\n";
       for (const json& f : e["files"]) {
         out << f["path"].get<std::string>() << ":" << f["lines"][0].get<int>();
@@ -300,6 +303,10 @@ Bot::ToolResult Bot::run_tool(const std::string& rev, const std::string& name, c
     r.text = std::string("error: ") + e.what();
   }
   return r;
+}
+
+Bot::ToolResult Bot::run_tool(const std::string& rev, const std::string& name, const json& in) {
+  return run_tool_on(repo_, rev, name, in);
 }
 
 void Bot::run(const std::string& rev, const json& history_in, const ChatFocus& focus, const Emit& emit) {
