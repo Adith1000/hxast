@@ -21,6 +21,7 @@
 #include "hooks.hpp"
 #include "indexer.hpp"
 #include "llm.hpp"
+#include "mcp.hpp"
 #include "repo_service.hpp"
 #include "server.hpp"
 #include "store.hpp"
@@ -704,6 +705,7 @@ int main(int argc, char** argv) {
       so.port = o.port;
       so.open_browser = o.open_browser;
       so.jobs = o.jobs;
+      so.bind = o.bind;
       return run_server(so);
     }
     if (o.command == "doctor") return cmd_doctor(o);
@@ -721,6 +723,7 @@ int main(int argc, char** argv) {
     if (o.command == "parse-batch") return cmd_parse_batch(repo, o);
     if (o.command == "publish") return cmd_publish(repo, o);
     if (o.command == "bench") return cmd_bench(repo, o);
+    if (o.command == "mcp") return run_mcp(repo, o.rev, o.jobs, kPipelineId, std::cin, std::cout);
     std::cerr << "hxast: unknown command '" << o.command << "'\n\n" << kUsage;
     return 2;
   } catch (const std::exception& e) {

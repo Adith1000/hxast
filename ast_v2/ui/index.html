@@ -113,7 +113,8 @@ select{padding:5px 8px;border:1px solid var(--line);border-radius:8px;background
 .tr .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .tr .ct{margin-left:auto;color:var(--muted);font-size:11.5px;flex:none}
 .dot{width:8px;height:8px;border-radius:50%;flex:none;display:inline-block}
-.dot.python{background:var(--dom)} .dot.cpp{background:var(--eng)}
+.dot.python{background:var(--dom)} .dot.cpp{background:var(--eng)} .dot.javascript,.dot.typescript,.dot.tsx{background:var(--hot)}
+.dot.java{background:var(--bad)} .dot.go{background:var(--ok)}
 .flat .dir{color:var(--muted)}
 
 /* symbol and history lists */
@@ -262,7 +263,7 @@ a.cite{font-family:var(--mono);font-size:12.5px;text-decoration:none;border-bott
   <section id="welcome">
     <div class="card">
       <h1>Explore a repository as a syntax tree</h1>
-      <p>Give a folder on this computer or an <span class="mono">https://</span> git URL. hxast parses every Python and C/C++ file and keeps the index current as you commit. Then browse the trees and ask the bot about the code.</p>
+      <p>Give a folder on this computer or an <span class="mono">https://</span> git URL. hxast parses every Python, C/C++, JavaScript/TypeScript, Java and Go file and keeps the index current as you commit. Then browse the trees and ask the bot about the code.</p>
       <form id="openForm" class="row">
         <label class="sr" for="openInput">Repository folder or https URL</label>
         <input id="openInput" type="text" autocomplete="off" spellcheck="false" placeholder="/path/to/repo   or   https://github.com/owner/repo">

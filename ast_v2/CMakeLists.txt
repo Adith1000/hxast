@@ -104,7 +104,7 @@ file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/ui_html.cpp
 # ---------------------------------------------------------------------------
 add_executable(hxast
   src/main.cpp src/git.cpp src/store.cpp src/ast.cpp src/symbols.cpp src/indexer.cpp src/hooks.cpp
-  src/repo_service.cpp src/resolve.cpp src/history.cpp src/context.cpp src/http_json.cpp src/anthropic.cpp src/llm.cpp src/claude_session.cpp
+  src/repo_service.cpp src/resolve.cpp src/history.cpp src/context.cpp src/mcp.cpp src/http_json.cpp src/anthropic.cpp src/llm.cpp src/claude_session.cpp
   src/gemini_session.cpp src/bot.cpp src/server.cpp
   ${CMAKE_CURRENT_BINARY_DIR}/ui_html.cpp)
 target_include_directories(hxast PRIVATE
@@ -135,6 +135,8 @@ add_test(NAME links
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/links.sh $<TARGET_FILE:hxast>)
 add_test(NAME server
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/server.sh $<TARGET_FILE:hxast> $<TARGET_FILE:mock_llm>)
+add_test(NAME mcp
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/mcp.sh $<TARGET_FILE:hxast>)
 
 # ---------------------------------------------------------------------------
 # Optional: the unmodified Helios master and worker (need ZeroMQ and cppzmq), so 'hxast plan-helios' can be

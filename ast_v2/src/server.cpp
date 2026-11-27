@@ -310,18 +310,20 @@ int run_server(const ServerOptions& opt) {
   svr.set_write_timeout(120);
   svr.new_task_queue = [] { return new httplib::ThreadPool(8); };
 
-  int port = opt.port == 0 ? svr.bind_to_any_port("127.0.0.1") : (svr.bind_to_port("127.0.0.1", opt.port) ? opt.port : -1);
+  const bool loopback = opt.bind == "127.0.0.1" || opt.bind == "localhost" || opt.bind == "::1";
+  int port = opt.port == 0 ? svr.bind_to_any_port(opt.bind) : (svr.bind_to_port(opt.bind, opt.port) ? opt.port : -1);
   if (port <= 0) {
-    std::cerr << "hxast: cannot listen on 127.0.0.1:" << opt.port << " (is it already in use? try --port 0)\n";
+    std::cerr << "hxast: cannot listen on " << opt.bind << ":" << opt.port << " (is it already in use? try --port 0)\n";
     return 2;
   }
   const std::string host_a = "127.0.0.1:" + std::to_string(port), host_b = "localhost:" + std::to_string(port);
 
-  // Only this machine's own pages may talk to the server: check the Host header (DNS rebinding) and
-  // require the per-run token on every API call (other websites cannot guess it).
+  // Only pages from this server may talk to it: on this machine, check the Host header (DNS rebinding); always
+  // require the per-run token on every API call (other websites cannot guess it). With another bind address
+  // the Host is whatever name other machines use, so the token alone guards the API.
   svr.set_pre_routing_handler([&](const Request& req, Response& res) {
     std::string host = req.get_header_value("Host");
-    if (host != host_a && host != host_b) {
+    if (loopback && host != host_a && host != host_b) {
       send_error(res, 403, "bad Host header");
       return httplib::Server::HandlerResponse::Handled;
     }
@@ -495,6 +497,10 @@ int run_server(const ServerOptions& opt) {
 
   const std::string url = "http://127.0.0.1:" + std::to_string(port) + "/?t=" + token;
   std::cout << "hxast UI:  " << url << "\n";
+  if (!loopback) {
+    std::cout << "listening: " << opt.bind << ":" << port << " (from another machine, use its address with the same ?t= token)\n"
+              << "warning:   anyone with this URL can open folders this server can read and use its model key\n";
+  }
   if (llm.enabled() && llm.provider == "gemini") {
     // Check the key and the model before anyone asks a question (one small request). A rejected key turns the
     // bot off with the reason, so the page says what is wrong instead of failing on the first question.

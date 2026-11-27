@@ -47,6 +47,32 @@ const std::unordered_set<std::string>& stopwords() {
   return s;
 }
 
+// Everyday words that are also common code names (total, items, model, error, data ...). A question
+// usually means them in their plain sense, so they pick code only when nothing more specific in the question
+// does, or inside a file the question is already about ("the cart total" -> total in cart.py, not
+// Ledger::total).
+const std::unordered_set<std::string>& generic_words() {
+  static const std::unordered_set<std::string> s = {
+      "item", "items", "total", "totals", "model", "models", "error", "errors", "data", "value", "values", "result",
+      "results", "name", "names", "size", "sizes", "test", "tests", "time", "times", "type", "types", "key", "keys",
+      "index", "info", "state", "status", "count", "input", "inputs", "output", "outputs", "number", "numbers",
+      "string", "strings", "object", "objects", "default", "defaults", "option", "options", "param", "params",
+      "argument", "arguments", "add", "adds", "added", "set", "sets", "run", "runs", "start", "starts", "stop",
+      "step", "steps", "load", "loads", "save", "saves", "read", "reads", "write", "writes", "open", "close",
+      "print", "prints", "check", "checks", "handle", "handles", "create", "creates", "delete", "deletes", "remove",
+      "removes", "update", "updates", "change", "changes", "process", "return", "returns", "raise", "raises", "new",
+      "old", "first", "last", "next", "low", "high", "top", "end", "none", "true", "false", "current", "wrong",
+      "right", "good", "bad", "simple", "path", "paths", "text", "message", "messages"};
+  return s;
+}
+
+// The question asks which files do not parse.
+bool asks_about_syntax_errors(const std::string& lq) {
+  return lq.find("syntax") != std::string::npos || lq.find("parse error") != std::string::npos ||
+         lq.find("parsing error") != std::string::npos || lq.find("doesn't parse") != std::string::npos ||
+         lq.find("does not parse") != std::string::npos;
+}
+
 std::string lower(std::string s) {
   std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
   return s;
@@ -354,14 +380,22 @@ class Builder {
     // Identifiers: exact definition names first, then words inside names.
     static const std::regex ident(R"([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)");
     std::map<size_t, std::set<std::string>> word_hits;   // symbol -> question words found in its name
+    std::map<size_t, std::set<std::string>> generic_hits;   // the same for everyday words (decided after the loop)
+    std::vector<std::vector<size_t>> generic_exact;      // definitions named exactly like an everyday word
     std::vector<std::string> leftovers;                  // words that matched nothing (for text search)
     std::set<std::string> seen;
+    bool specific = false;   // something more specific than an everyday word picked code
+    for (const auto& kv : cands_) specific = specific || kv.second.score >= 50;   // a selection, a citation, a file name
+    const bool about_errors = asks_about_syntax_errors(lower(q));
     for (auto it = std::sregex_iterator(words_only.begin(), words_only.end(), ident); it != std::sregex_iterator(); ++it) {
       std::string tok = it->str();
       std::string lt = lower(tok);
       if (lt.size() < 3 || stopwords().count(lt) || !seen.insert(lt).second) continue;
       bool code_like = tok.find('_') != std::string::npos || tok.find("::") != std::string::npos ||
                        std::any_of(tok.begin() + 1, tok.end(), [](unsigned char c) { return std::isupper(c); });
+      // "Which file has a syntax error?" is answered from the parse results, not from names like PaymentError.
+      if (about_errors && !code_like && (lt == "error" || lt == "errors" || lt == "syntax" || lt.rfind("pars", 0) == 0)) continue;
+      const bool generic = !code_like && generic_words().count(lt) > 0;
 
       // A file or folder named without its extension: "the notes", "the report tool", "the shop package".
       bool named_file = false;
@@ -375,6 +409,7 @@ class Builder {
           named_file = true;
         }
       }
+      specific = specific || named_file;
 
       auto exact = ci_->by_name.find(lower(last_name_part(tok)));
       if (exact != ci_->by_name.end()) {
@@ -382,6 +417,11 @@ class Builder {
         std::stable_sort(hits.begin(), hits.end(), [&](size_t a, size_t b) {
           return is_declaration(sym(a).kind) < is_declaration(sym(b).kind);   // definitions first
         });
+        if (generic) {
+          generic_exact.push_back(std::move(hits));
+          continue;
+        }
+        specific = true;
         double score = hits.size() <= kMaxNameHits ? (code_like ? 85 : 80) : 55;
         for (size_t k = 0; k < hits.size() && k < kMaxNameHits; ++k) {
           add_sym(hits[k], score, "focus", "full", "named in the question");
@@ -393,12 +433,13 @@ class Builder {
       for (const std::string& w : {lt, singular(lt)}) {
         auto wit = ci_->by_word.find(w);
         if (wit == ci_->by_word.end() || wit->second.size() > kMaxWordHits) continue;
-        for (size_t i : wit->second) word_hits[i].insert(lt);
+        for (size_t i : wit->second) (generic ? generic_hits : word_hits)[i].insert(lt);
         matched = true;
+        specific = specific || !generic;
       }
       // Code abbreviates: "vocabulary" -> vocab_size, "optimizer" -> optim, "configuration" -> config.
       // A question word of 5+ letters that starts with a name word of 4+ letters (or the reverse) counts too.
-      if (!matched && lt.size() >= 5) {
+      if (!matched && !generic && lt.size() >= 5) {
         size_t hits = 0;
         std::vector<size_t> found;
         for (const auto& [w, syms] : ci_->by_word) {
@@ -411,9 +452,42 @@ class Builder {
         if (!found.empty() && hits <= kMaxWordHits) {
           for (size_t i : found) word_hits[i].insert(lt);
           matched = true;
+          specific = true;
         }
       }
       if (!matched && !named_file) leftovers.push_back(tok);
+    }
+
+    // Everyday words: on their own they pick code; next to something specific, only in the files that the
+    // specific part already points at, or as an extra word of a name that matched a specific word.
+    std::set<std::string> named_files, named_dirs;
+    for (const auto& kv : cands_) {
+      const Cand& c = kv.second;
+      if (c.score < 50) continue;
+      if (c.sym != kNone) named_files.insert(sym(c.sym).path);
+      else if (c.want == "dir") named_dirs.insert(c.path);
+      else if (!c.path.empty()) named_files.insert(c.path);
+    }
+    auto in_named = [&](size_t i) {
+      const std::string& p = sym(i).path;
+      if (named_files.count(p)) return true;
+      for (const std::string& d : named_dirs) {
+        if (!d.empty() && p.rfind(d, 0) == 0) return true;
+      }
+      return false;
+    };
+    for (const std::vector<size_t>& hits : generic_exact) {
+      double score = hits.size() <= kMaxNameHits ? 80 : 55;
+      for (size_t k = 0, used = 0; k < hits.size() && used < kMaxNameHits; ++k) {
+        if (specific && !in_named(hits[k])) continue;
+        add_sym(hits[k], score, "focus", "full", "named in the question");
+        anchors_.push_back(describe(hits[k]));
+        ++used;
+      }
+    }
+    for (auto& [i, words] : generic_hits) {
+      if (auto w = word_hits.find(i); w != word_hits.end()) w->second.insert(words.begin(), words.end());
+      else if (!specific || in_named(i)) word_hits[i] = words;
     }
     for (const auto& [i, words] : word_hits) {
       double score = std::min(75.0, 45.0 + 15.0 * static_cast<double>(words.size() - 1));
@@ -434,7 +508,10 @@ class Builder {
     // defines (or the folders, for a big repository).
     bool named = false;
     for (const auto& kv : cands_) named = named || kv.second.score >= 40;
-    if (!named) {
+    // A question about syntax errors or the latest commit is answered by the git/parse section (add_time).
+    const std::string lq = lower(q);
+    const bool about_recent = std::regex_search(lq, std::regex(R"(\b(commit|commits|latest|recent|recently|lately)\b)"));
+    if (!named && !about_errors && !about_recent) {
       for (const std::string& p : paths_) {
         if (p.find('/') == std::string::npos && lower(p).rfind("readme", 0) == 0) {
           anchor_file(p, 50, "repository overview");
@@ -656,9 +733,7 @@ class Builder {
                                           "recent", "recently", "author", "wrote", "who", "last"});
     const bool about_commit = has_word_in(lq, {"commit", "commits", "latest", "recent", "recently", "changed",
                                                "changes", "diff", "last"});
-    const bool about_errors = lq.find("syntax") != std::string::npos || lq.find("parse error") != std::string::npos ||
-                              lq.find("parsing error") != std::string::npos || lq.find("doesn't parse") != std::string::npos ||
-                              lq.find("does not parse") != std::string::npos;
+    const bool about_errors = asks_about_syntax_errors(lq);
     if (about_errors) {
       Cand c;
       c.score = 92;
