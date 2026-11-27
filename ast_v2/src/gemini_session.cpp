@@ -18,6 +18,7 @@ namespace {
 using nlohmann::json;
 
 constexpr double kMaxRateLimitWaitSeconds = 65;   // longer than this means the quota is used up, not a burst
+constexpr double kMaxBusyWaitSeconds = 30;        // one wait when Gemini is overloaded (503), at most
 
 // "retryDelay": "34s" inside error.details, as sent with a 429.
 double retry_delay_seconds(const json& body) {
@@ -73,23 +74,24 @@ class GeminiSession : public ChatSession {
     if (!tools_.empty()) body["tools"] = tools_;
     // Tools stay declared (the conversation refers to them) but the model may not call one, so it has to answer.
     if (!allow_tools && !tools_.empty()) body["toolConfig"] = {{"functionCallingConfig", {{"mode", "NONE"}}}};
-    const std::string path = "/v1beta/models/" + cfg_.model + ":generateContent";
     const Headers headers = {{"x-goog-api-key", cfg_.api_key}};
 
+    // A busy model (503 "high demand") or a used-up free quota (429) is often limited to that one model: after
+    // waiting a little, answer with the next model the key can use. Only before this model has said anything
+    // in the conversation, because Gemini's thought signatures belong to the model that wrote them.
     ApiResponse resp;
-    for (int attempt = 0; attempt < 4; ++attempt) {
-      resp = post_json(cfg_.base_url, path, headers, body);
-      if (resp.status == 429) {
-        double wait = retry_delay_seconds(resp.body);
-        if (wait < 0) wait = 5.0 * (attempt + 1);
-        if (wait > kMaxRateLimitWaitSeconds || attempt == 3) break;
-        if (on_notice) on_notice("Gemini rate limit reached; retrying in " + std::to_string(static_cast<int>(wait + 0.99)) + " s.");
-        std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<long>((wait + 0.5) * 1000)));
-        continue;
-      }
-      if (resp.status == 0 || resp.status == 500 || resp.status == 502 || resp.status == 503) {
-        if (attempt == 3) break;   // no point waiting after the last attempt
-        std::this_thread::sleep_for(std::chrono::seconds(1 << attempt));
+    std::vector<std::string> tried;
+    for (;;) {
+      resp = request(body, headers, tried.empty() ? 4 : 2);
+      tried.push_back(model_);
+      const bool busy = resp.status == 500 || resp.status == 502 || resp.status == 503;
+      const bool quota = resp.status == 429;
+      if ((busy || quota) && !model_spoke_ && next_fallback_ < cfg_.fallback_models.size()) {
+        const std::string next = cfg_.fallback_models[next_fallback_++];
+        if (on_notice) {
+          on_notice(model_ + (busy ? " is overloaded right now" : " has no free quota left") + "; answering with " + next + " instead.");
+        }
+        model_ = next;
         continue;
       }
       break;
@@ -97,16 +99,24 @@ class GeminiSession : public ChatSession {
 
     if (resp.status != 200 || !resp.body.is_object()) {
       r.stop = StepResult::Stop::Error;
+      std::string also;
+      for (size_t k = 1; k < tried.size(); ++k) also += (k == 1 ? " and tried " : ", ") + tried[k];
       if (resp.status == 400 || resp.status == 403) {
         std::string m = resp.error_message();
         r.error = (m.find("API key") != std::string::npos || resp.status == 403)
                       ? "Gemini rejected the API key or the request (" + std::to_string(resp.status) + "): " + m
                       : m;
       } else if (resp.status == 429) {
-        r.error = "Gemini free-tier quota is used up for now (HTTP 429): " + resp.error_message() +
-                  " Check your limits at https://aistudio.google.com/rate-limit, wait, or use another model with HXAST_MODEL.";
+        r.error = "Gemini free-tier quota is used up for now (HTTP 429): " + resp.error_message() + " hxast waited" + also +
+                  ". Check your limits at https://aistudio.google.com/rate-limit, wait, or use another model with HXAST_MODEL.";
+      } else if (resp.status == 500 || resp.status == 502 || resp.status == 503) {
+        r.error = "Gemini is overloaded right now (HTTP " + std::to_string(resp.status) + ": " + resp.error_message() +
+                  "). hxast retried for about " + std::to_string(static_cast<int>(waited_ + 0.5)) + " s" + also +
+                  ". This usually passes within minutes: ask again shortly, or set HXAST_MODEL to another model.";
       } else if (resp.status == 404) {
-        r.error = "Gemini does not know the model '" + cfg_.model + "'. Set HXAST_MODEL to a current model such as gemini-3.8-flash.";
+        r.error = "Gemini does not know the model '" + model_ + "'. Set HXAST_MODEL to a current model such as gemini-3.8-flash.";
+      } else if (resp.status == 0) {
+        r.error = "Could not reach Gemini: " + resp.error_message() + " Check the internet connection.";
       } else {
         r.error = resp.error_message();
       }
@@ -150,6 +160,7 @@ class GeminiSession : public ChatSession {
     if (!parts.empty()) {
       if (!content.contains("role")) content["role"] = "model";
       contents_.push_back(content);
+      model_spoke_ = true;
     }
 
     if (!r.calls.empty()) r.stop = StepResult::Stop::ToolUse;   // Gemini reports STOP even for a tool call
@@ -180,10 +191,54 @@ class GeminiSession : public ChatSession {
   }
 
  private:
+  // One model, with waits: a 429 waits the delay Gemini asks for (if it is short); a 500/502/503 waits the
+  // delay Gemini gives, else 2, 4, 8 s; no answer at all (offline) waits 1, 2, 4 s.
+  ApiResponse request(const json& body, const Headers& headers, int attempts) {
+    const std::string path = "/v1beta/models/" + model_ + ":generateContent";
+    ApiResponse resp;
+    for (int attempt = 0; attempt < attempts; ++attempt) {
+      resp = post_json(cfg_.base_url, path, headers, body);
+      const bool last = attempt + 1 == attempts;
+      if (resp.status == 429) {
+        double wait = retry_delay_seconds(resp.body);
+        if (wait < 0) wait = 5.0 * (attempt + 1);
+        if (wait > kMaxRateLimitWaitSeconds || last) break;
+        if (on_notice) on_notice("Gemini rate limit reached; retrying in " + std::to_string(static_cast<int>(wait + 0.99)) + " s.");
+        pause(wait + 0.5);
+        continue;
+      }
+      if (resp.status == 500 || resp.status == 502 || resp.status == 503) {
+        if (last) break;
+        double wait = retry_delay_seconds(resp.body);
+        if (wait < 0) wait = 2.0 * (1 << attempt);
+        wait = std::min(wait, kMaxBusyWaitSeconds);
+        if (on_notice) on_notice("Gemini (" + model_ + ") is busy; retrying in " + std::to_string(static_cast<int>(wait + 0.99)) + " s.");
+        pause(wait);
+        continue;
+      }
+      if (resp.status == 0) {
+        if (last) break;
+        pause(static_cast<double>(1 << attempt));
+        continue;
+      }
+      break;
+    }
+    return resp;
+  }
+
+  void pause(double seconds) {
+    waited_ += seconds;
+    std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<long>(seconds * 1000)));
+  }
+
   GeminiConfig cfg_;
   std::string system_;
   json tools_;
   json contents_ = json::array();
+  std::string model_ = cfg_.model;   // switches to a fallback model when this one is overloaded
+  size_t next_fallback_ = 0;
+  bool model_spoke_ = false;         // a model turn is in contents_ (no switching after that)
+  double waited_ = 0;
 };
 
 // "gemini-3.8-flash-lite" -> 3.8
@@ -231,7 +286,18 @@ ModelCheck check_gemini_model(LlmSettings& s) {
     return a.id.size() < b.id.size();
   });
   for (const Cand& c : cands) mc.flash_models.push_back(c.id);
-  if (mc.available) return mc;
+  // When the chosen model is busy or out of free quota, answer with the next best ones (not when the user picked one).
+  auto set_fallbacks = [&] {
+    s.gemini.fallback_models.clear();
+    if (s.model_explicit) return;
+    for (const Cand& c : cands) {
+      if (c.id != s.gemini.model && s.gemini.fallback_models.size() < 2) s.gemini.fallback_models.push_back(c.id);
+    }
+  };
+  if (mc.available) {
+    set_fallbacks();
+    return mc;
+  }
   if (s.model_explicit) {
     mc.message = "HXAST_MODEL=" + s.gemini.model + " is not available to this key" +
                  (cands.empty() ? std::string(".") : "; try HXAST_MODEL=" + cands.front().id + ".");
@@ -240,6 +306,7 @@ ModelCheck check_gemini_model(LlmSettings& s) {
     s.gemini.model = cands.front().id;
     mc.chosen = s.gemini.model;
     mc.available = true;
+    set_fallbacks();
   } else {
     mc.message = "no Gemini Flash model is available to this key";
   }

@@ -54,6 +54,9 @@ struct GeminiConfig {
   std::string base_url = "https://generativelanguage.googleapis.com";    // GEMINI_BASE_URL (tests point this at a mock)
   std::string model = "gemini-3.8-flash";                                 // HXAST_MODEL
   int max_tokens = 16384;   // Gemini counts its thinking in this too; too low a value can leave no room for the answer
+  // Models to answer with when `model` stays overloaded or out of free quota, best first. Filled from the key's
+  // model list at startup (check_gemini_model), and left empty when HXAST_MODEL is set.
+  std::vector<std::string> fallback_models;
 };
 
 struct LlmSettings {

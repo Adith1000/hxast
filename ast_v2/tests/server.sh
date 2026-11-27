@@ -258,6 +258,13 @@ jq -e '.systemInstruction.parts[0].text | test("shop")' <<<"$GREQ" >/dev/null &&
 jq -e '.contents[0].parts[0].text | contains("[Context from the hxast index")' <<<"$(sed -n 1p "$T/mock.log")" >/dev/null && pass "gemini: the question goes out with its context pack" || fail "gemini pack"
 GRL=$(xapi -X POST -d '{"messages":[{"role":"user","content":"RATELIMIT where is add"}]}' "$GB/chat")
 grep -q 'rate limit' <<<"$GRL" && grep -q '"type":"done"' <<<"$GRL" && ! grep -q '"type":"error"' <<<"$GRL" && pass "gemini: a 429 is waited out and retried, and the user is told" || fail "gemini ratelimit: $GRL"
+GOV=$(xapi -X POST -d '{"messages":[{"role":"user","content":"OVERLOAD where is add"}]}' "$GB/chat")
+grep -q 'is busy; retrying' <<<"$GOV" && grep -q 'gemini-3.8-flash is overloaded right now; answering with gemini-3.5-flash instead' <<<"$GOV" \
+  && grep -q '"type":"done"' <<<"$GOV" && ! grep -q '"type":"error"' <<<"$GOV" \
+  && pass "gemini: an overloaded model is retried, then the next model answers, and the user is told" || fail "gemini overload: $GOV"
+GOA=$(xapi -X POST -d '{"messages":[{"role":"user","content":"OVERLOADALL where is add"}]}' "$GB/chat")
+grep -q 'Gemini is overloaded right now (HTTP 503' <<<"$GOA" && grep -q 'tried gemini-3.5-flash, gemini-3.8-flash-lite' <<<"$GOA" \
+  && pass "gemini: when every model is overloaded, the error says so and what was tried" || fail "gemini overload all: $GOA"
 GBL=$(xapi -X POST -d '{"messages":[{"role":"user","content":"REFUSE this"}]}' "$GB/chat")
 grep -q 'blocked this request' <<<"$GBL" && pass "gemini: a blocked prompt is reported, not hidden" || fail "gemini blocked: $GBL"
 GLOOP=$(xapi -X POST -d '{"messages":[{"role":"user","content":"LOOP where is add"}]}' "$GB/chat")
@@ -278,6 +285,12 @@ start_server "$T/both2.out" ANTHROPIC_API_KEY=test-key GEMINI_API_KEY=test-gemin
 [ "$(xapi "$BASE_X/api/config" | jq -r .provider)" = "gemini" ] && pass "HXAST_PROVIDER=gemini overrides the default" || fail "forced provider"
 start_server "$T/model.out" GEMINI_API_KEY=test-gemini-key HXAST_MODEL=gemini-3.5-flash-lite GEMINI_BASE_URL="$GURL"
 [ "$(xapi "$BASE_X/api/config" | jq -r .model)" = "gemini-3.5-flash-lite" ] && pass "HXAST_MODEL picks another Gemini model" || fail "model override"
+start_server "$T/pinned.out" GEMINI_API_KEY=test-gemini-key HXAST_MODEL=gemini-3.8-flash GEMINI_BASE_URL="$GURL"
+PID_=$(xapi -X POST -d "{\"source\":\"$R\"}" "$BASE_X/api/repos/open" | jq -r .id)
+xapi -X POST -d '{}' "$BASE_X/api/repos/$PID_/index" >/dev/null
+GPIN=$(xapi -X POST -d '{"messages":[{"role":"user","content":"OVERLOAD where is add"}]}' "$BASE_X/api/repos/$PID_/chat")
+grep -q 'overloaded right now (HTTP 503' <<<"$GPIN" && ! grep -q 'answering with' <<<"$GPIN" \
+  && pass "gemini: a model chosen with HXAST_MODEL is never switched" || fail "gemini pinned model: $GPIN"
 start_server "$T/oldmodels.out" GEMINI_API_KEY=test-gemini-key-oldmodels GEMINI_BASE_URL="$GURL"
 [ "$(xapi "$BASE_X/api/config" | jq -r .model)" = "gemini-3.5-flash" ] && grep -q "not available to this key; using gemini-3.5-flash" "$T/oldmodels.out" \
   && pass "gemini: a default model the key does not have is replaced by the best stable Flash model" || fail "model fallback: $(cat "$T/oldmodels.out")"

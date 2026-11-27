@@ -4,7 +4,7 @@ This document covers everything in `ast_v2/` as of 27 November 2026: what the pr
 together, what every file is for, and which technologies it uses and why. Read it from top to bottom. Each
 part only assumes the parts above it.
 
-All five test suites pass on this version: `e2e` (25 checks), `links` (23), `server` (106), `mcp` (20) and
+All five test suites pass on this version: `e2e` (25 checks), `links` (23), `server` (109), `mcp` (20) and
 `cluster` (5). They pass on macOS (Apple clang), with GCC 14 and libstdc++, and on Linux in the Docker image.
 `ast_v0/` and `ast_v1/` are the previous versions and are left unchanged. Sections marked **v1** describe
 what v1 added; sections marked **v2** describe this version.
@@ -1289,6 +1289,14 @@ CSS, HTML and one script.
 
 #### `src/gemini_session.cpp` — `ChatSession` for Gemini (works with a free key)
 
+**v2: overloaded models.** A 500/502/503 ("high demand") is retried after the delay Gemini gives, else after
+2, 4 and 8 s, with a chat notice each time. If the model is still busy, or a 429 says its free quota is used
+up, the session switches to the next model in `GeminiConfig::fallback_models` and says so. Switching only
+happens before the model has answered in this conversation, because thought signatures belong to the model
+that wrote them. `check_gemini_model` fills the list at startup with the two best other Flash models the key
+can use, and leaves it empty when `HXAST_MODEL` is set. If every model fails, the error says how long hxast
+waited and which models it tried.
+
 - `POST {base}/v1beta/models/{model}:generateContent` with header `x-goog-api-key`. The default model is
   `gemini-3.8-flash`. **v1:**
   - `maxOutputTokens` is 16384, because Gemini counts its thinking in it too;
@@ -1368,7 +1376,7 @@ the hook prints:
 10. **v1:** `hxast context "Where is greet defined?"` puts `def greet(name):` in the pack.
 11. Corrupting a stored AST makes `verify` fail.
 
-#### `tests/server.sh` — the web server and the bot (106 checks)
+#### `tests/server.sh` — the web server and the bot (109 checks)
 
 **v2 adds:** `/changes` with symbol changes and diffs, `/history`, `/errors`, the history and commit sections
 of context packs, and the 13 tools.
@@ -1734,7 +1742,7 @@ docker build -f ast_v2/Dockerfile .                                    # all sui
 |---|---|---|
 | `e2e` (25 checks) | Only new content is parsed (edit, revert, rename, delete, add); the index equals a fresh parse; corruption is detected; v1: `hxast context`; v2: changes, history, errors, compressed trees, snapshot chains | Real git commits in a temporary repository, with the hooks installed |
 | `links` (v2, 23 checks) | Symbols in every language; each caller and callee resolves to the right one of two same-named definitions; everyday words | A six-language repository + `hxast context --json` + `jq` |
-| `server` (106 checks) | Access control, every API route, incremental indexing via the API, the bot loop with both providers, hooks from the UI, no-key mode; v1: symbol fields, context packs, focus, the three modes; v2: changes, history, errors, 13 tools | `hxast serve` + `mock_llm` + `curl` + `jq` |
+| `server` (109 checks) | Access control, every API route, incremental indexing via the API, the bot loop with both providers, hooks from the UI, no-key mode; v1: symbol fields, context packs, focus, the three modes; v2: changes, history, errors, 13 tools | `hxast serve` + `mock_llm` + `curl` + `jq` |
 | `mcp` (v2, 20 checks) | The MCP protocol, the tools, errors, indexing on demand | JSON-RPC lines piped into `hxast mcp` |
 | `cluster` (v2, 5 checks; needs ZeroMQ) | A plan runs on a real Helios master with two workers and equals a fresh parse; deltas; publish refuses missing batches | `plan-helios` + `master_node` + `worker_node` |
 | `tests/eval/coverage.sh` (v1, not in CTest) | How many context packs hold the facts their answer needs: 30/30 on the sample repository (about 280 tokens each), 12/12 on nanoGPT | `/context` + `jq`; no model |

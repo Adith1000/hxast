@@ -93,6 +93,10 @@ The key is read by the server, sent only to the provider's API host, and never r
 2. Free keys have per-minute and per-day request limits (see https://aistudio.google.com/rate-limit). hxast
    waits out short limits and says so, and reports a used-up quota plainly.
 3. Model names change. If Gemini answers "unknown model", set `HXAST_MODEL`.
+4. Models get overloaded ("This model is currently experiencing high demand"). hxast retries for about
+   14 seconds and says so in the chat. If the model is still busy, or out of free quota, it answers with the
+   next best Flash model your key can use, and says which. A model you set with `HXAST_MODEL` is never
+   switched.
 
 **Safety of the local server.**
 - By default it listens on 127.0.0.1 only and checks the `Host` header.
