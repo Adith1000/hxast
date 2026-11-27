@@ -50,9 +50,9 @@ jobs:
         run: docker build -f ast_v2/Dockerfile -t hxast:ci .
       - name: Smoke test
         run: |
-          docker run --rm hxast:ci --help | grep -q "hxast v2"
+          docker run --rm hxast:ci --help | grep "hxast v2" > /dev/null
           git config --global user.email ci@hxast && git config --global user.name ci
           mkdir -p /tmp/r && cd /tmp/r && git init -q && printf 'def hello():\n    return 1\n' > a.py && git add -A && git commit -qm one
           printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
                         '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find_symbol","arguments":{"name":"hello"}}}' \
-            | docker run --rm -i -v /tmp/r:/repos/r hxast:ci -C /repos/r mcp | grep -q "hello  a.py"
+            | docker run --rm -i -v /tmp/r:/repos/r hxast:ci -C /repos/r mcp | grep "hello  a.py" > /dev/null
