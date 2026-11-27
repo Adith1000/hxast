@@ -5,7 +5,8 @@
 //   mock_llm <port|0>              prints "PORT=<n>" once listening
 //   MOCK_LOG=<file>                every request body is appended to this file, one per line
 //   Question text steers it: REFUSE -> a refusal / blocked prompt, NOFALLBACK -> Claude rejects the
-//   `fallbacks` field, RATELIMIT -> Gemini answers 429 with a retry delay once, LOOP -> the same tool call
+//   `fallbacks` field, RATELIMIT -> Gemini answers 429 with a retry delay once, OVERLOAD -> gemini-3.8-flash
+//   answers 503 "high demand" (other models answer), OVERLOADALL -> every model answers 503, LOOP -> the same tool call
 //   every turn until tool calls are switched off (tool_choice none / toolConfig NONE), then a final answer.
 #include <atomic>
 #include <cstdlib>
@@ -157,6 +158,13 @@ int main(int argc, char** argv) {
     if (question.find("RATELIMIT") != std::string::npos && rate_limited++ == 0) {
       return reply(429, gemini_error(429, "RESOURCE_EXHAUSTED", "Quota exceeded for this minute.",
                                      json::array({{{"@type", "type.googleapis.com/google.rpc.RetryInfo"}, {"retryDelay", "1s"}}})));
+    }
+    if (question.find("OVERLOADALL") != std::string::npos ||
+        (question.find("OVERLOAD") != std::string::npos && model == "gemini-3.8-flash")) {
+      // A short retry delay keeps the test fast; the real API often sends none (hxast then waits 2, 4, 8 s).
+      return reply(503, gemini_error(503, "UNAVAILABLE",
+                                     "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+                                     json::array({{{"@type", "type.googleapis.com/google.rpc.RetryInfo"}, {"retryDelay", "0.1s"}}})));
     }
     if (question.find("REFUSE") != std::string::npos) {
       return reply(200, {{"promptFeedback", {{"blockReason", "SAFETY"}}}, {"usageMetadata", usage}});
