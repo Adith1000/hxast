@@ -1,0 +1,17 @@
+{
+  "about": "Questions about https://github.com/karpathy/nanoGPT (latest commit 3adf61e), a real repository to measure the bot on. Facts checked against the code. 'rev' asks at an older commit: 9755682 is just before the one-line learning-rate fix dc81cb3. Same grading rules as questions.json.",
+  "questions": [
+    {"id": "attention-flash", "q": "How does CausalSelfAttention work, and what happens when flash attention isn't available?", "must": ["scaled_dot_product_attention"], "any": [["mask", "tril", "bias"]]},
+    {"id": "optimizer-callers", "q": "Who calls configure_optimizers, and which parameters get weight decay?", "must": ["train.py"], "any": [["dim() >= 2", ">= 2", "2d", "2-d", "two-dimensional", "matrices", "matmul", "embeddings"]]},
+    {"id": "generate-sampling", "q": "How does generate() pick the next token? What do temperature and top_k do?", "must": ["temperature", "top_k"], "any": [["multinomial", "sample", "softmax"]]},
+    {"id": "weight-tying", "q": "Are the token embedding and the output layer weights shared?", "must": ["wte"], "any": [["yes", "shared", "tied", "tying"]]},
+    {"id": "lr-iteration-0", "q": "What learning rate does get_lr return at iteration 0?", "any": [["warmup_iters + 1", "it + 1", "(it+1)", "1 / (warmup"]]},
+    {"id": "lr-iteration-0-old", "rev": "9755682", "q": "What learning rate does get_lr return at iteration 0?", "any": [["zero", "is 0", "= 0", "be 0", "returns 0", "0.0", "of 0"]]},
+    {"id": "mfu", "q": "What is MFU and what peak FLOPS does estimate_mfu assume?", "must": ["312"]},
+    {"id": "pretrained", "q": "How are GPT-2 weights loaded from Hugging Face?", "must": ["from_pretrained"], "any": [["transpose", "conv1d", ".t()"]]},
+    {"id": "batches", "q": "Where does the training data come from and how are batches made?", "must": ["get_batch"], "any": [["memmap", "np.memmap", ".bin"]]},
+    {"id": "configurator", "q": "What does configurator.py do?", "must": ["exec"]},
+    {"id": "defaults", "q": "What are the default block size and vocabulary size of the model?", "must": ["1024", "50304"]},
+    {"id": "mlp", "q": "What does the MLP block in the model consist of?", "must": ["gelu"]}
+  ]
+}
