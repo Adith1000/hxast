@@ -99,9 +99,25 @@ out=$("$HX" context "Where is greet defined?" 2>&1)
 expect "context picks the function the question names" "$out" "def greet(name):"
 
 # 11. Corrupting a stored AST is caught by verify.
-f=$(find .git/hxast/asts -name '*.json' | sed -n 1p)   # sed reads everything, so find never gets a broken pipe
-echo '{"v":1,"tampered":true}' > "$f"
-if "$HX" verify >/dev/null 2>&1; then fail "verify should fail after tampering"; fi
-echo "ok: verify detects a corrupted AST"
+f=$(find .git/hxast/asts -name '*.jz' | sed -n 1p)   # sed reads everything, so find never gets a broken pipe
+cp "$f" "$T/saved.jz"
+printf 'not zlib data' > "$f"
+if "$HX" verify >/dev/null 2>&1; then fail "verify should fail after damaging a compressed AST"; fi
+echo "ok: verify detects a damaged compressed AST"
+cp "$T/saved.jz" "$f"
+"$HX" verify > /dev/null || fail "verify passes again once the file is restored"
+
+# 12. v2: a commit is stored as its changes to the previous snapshot, with a full one at least every 32.
+expect "a commit is stored as its changes" "$(cat ".git/hxast/snapshots/$(git rev-parse HEAD).json")" '"base"'
+for i in $(seq 1 35); do echo "x = $i" > src/counter.py; commit "count $i" > /dev/null; done
+max_depth=$(cat .git/hxast/snapshots/*.json | jq -s 'map(.depth // 0) | max')
+full=$(cat .git/hxast/snapshots/*.json | jq -s 'map(select(has("base") | not)) | length')
+[ "$max_depth" -le 31 ] || fail "snapshot chains must stay below 32 (got $max_depth)"
+[ "$full" -ge 2 ] || fail "a full snapshot should be written again after 31 changes (got $full)"
+echo "ok: snapshot chains stay short ($full full snapshots, longest chain $max_depth)"
+expect "the newest content is what is indexed" "$("$HX" show src/counter.py)" 'integer "35"'
+expect "an old commit still reads correctly" "$("$HX" show src/counter.py --rev HEAD~30)" 'integer "5"'
+out=$("$HX" verify)
+expect "verify passes through the chains" "$out" "mismatched=0  missing=0"
 
 echo "ALL PASSED"

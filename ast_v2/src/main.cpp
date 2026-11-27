@@ -10,6 +10,9 @@
 #include <stdexcept>
 #include <thread>
 
+#include <sys/resource.h>
+#include <unistd.h>
+
 #include <nlohmann/json.hpp>
 
 #include "ast.hpp"
@@ -93,7 +96,25 @@ struct Options {
   bool open_browser = false;
   std::string focus;    // context: path[:line[-line]]
   size_t budget = 6000; // context: token budget
+  size_t batches = 0;   // plan-helios: number of parse tasks (0 = about 200 files each)
+  size_t commits = 10;  // bench: commits to replay
+  std::string bind = "127.0.0.1";   // serve: address to listen on
 };
+
+fs::path g_self;   // this program, for the scripts that plan-helios writes
+
+fs::path find_self(const char* argv0) {
+  std::string a = argv0 ? argv0 : "hxast";
+  std::error_code ec;
+  if (a.find('/') != std::string::npos) return fs::canonical(a, ec);
+  const char* path = std::getenv("PATH");
+  std::istringstream ps(path ? path : "");
+  for (std::string dir; std::getline(ps, dir, ':');) {
+    fs::path c = fs::path(dir.empty() ? "." : dir) / a;
+    if (fs::is_regular_file(c, ec)) return fs::canonical(c, ec);
+  }
+  return a;
+}
 
 unsigned default_jobs() {
   unsigned n = std::thread::hardware_concurrency();
@@ -126,6 +147,17 @@ Options parse_args(int argc, char** argv) {
       if (n < 100 || n > 200000) throw std::runtime_error("--budget must be between 100 and 200000");
       o.budget = static_cast<size_t>(n);
     }
+    else if (a == "--batches") {
+      long n = std::stol(value(i, "--batches"));
+      if (n < 1 || n > 10000) throw std::runtime_error("--batches must be between 1 and 10000");
+      o.batches = static_cast<size_t>(n);
+    }
+    else if (a == "--commits") {
+      long n = std::stol(value(i, "--commits"));
+      if (n < 0 || n > 1000) throw std::runtime_error("--commits must be between 0 and 1000");
+      o.commits = static_cast<size_t>(n);
+    }
+    else if (a == "--bind") o.bind = value(i, "--bind");
     else if (a == "-h" || a == "--help") o.command = "help";
     else if (!a.empty() && a[0] == '-') throw std::runtime_error("unknown option: " + a);
     else if (o.command.empty()) o.command = a;
@@ -138,6 +170,8 @@ std::string short_id(const std::string& id) { return id.substr(0, 7); }
 
 // ------------------------------------------------------------------- update
 
+void print_update(const UpdateStats& s);
+
 int cmd_update(const Repo& repo, const Options& o) {
   Store store(repo.git_dir / "hxast", kPipelineId);
   if (store.was_reset()) std::cerr << "hxast: parser versions changed since the last run; the old index was dropped\n";
@@ -146,11 +180,7 @@ int cmd_update(const Repo& repo, const Options& o) {
     std::cout << "hxast: " << short_id(s.commit) << "  already indexed (" << s.files << " files)\n";
     return 0;
   }
-  std::cout << "hxast: " << short_id(s.commit) << "  files=" << s.files << "  parsed=" << s.parsed
-            << "  reused=" << s.reused << "  changed=" << s.changed << "  removed=" << s.removed;
-  if (s.skipped) std::cout << "  skipped=" << s.skipped;
-  if (s.unsupported) std::cout << "  ignored=" << s.unsupported;
-  std::cout << "  " << static_cast<long>(s.ms + 0.5) << " ms\n";
+  print_update(s);
   return 0;
 }
 
@@ -440,6 +470,217 @@ int cmd_doctor(const Options& o) {
   return failed ? 1 : 0;
 }
 
+
+// ------------------------------------------------ Helios cluster: plan, parse-batch, publish
+
+std::string sh_quote(const std::string& s) {
+  std::string out = "'";
+  for (char c : s) out += c == '\'' ? std::string("'\\''") : std::string(1, c);
+  return out + "'";
+}
+
+void print_update(const UpdateStats& s) {
+  std::cout << "hxast: " << short_id(s.commit) << "  files=" << s.files << "  parsed=" << s.parsed
+            << "  reused=" << s.reused << "  changed=" << s.changed << "  removed=" << s.removed;
+  if (s.skipped) std::cout << "  skipped=" << s.skipped;
+  if (s.unsupported) std::cout << "  ignored=" << s.unsupported;
+  std::cout << "  " << static_cast<long>(s.ms + 0.5) << " ms\n";
+}
+
+// Writes what indexing a commit takes as a Helios job: tasks.json (parse batches, then "publish", which
+// depends on all of them) and one shell script per task, for an unmodified Helios master and workers.
+int cmd_plan_helios(const Repo& repo, const Options& o) {
+  if (o.args.size() != 1) throw std::runtime_error("usage: hxast plan-helios <folder> [--rev R] [--batches N]");
+  Store store(repo.git_dir / "hxast", kPipelineId);
+  UpdatePlan plan = plan_update(repo, store, o.rev, o.force);
+  if (plan.already_indexed) {
+    std::cout << "hxast: " << short_id(plan.commit) << "  already indexed; nothing to plan\n";
+    return 0;
+  }
+  fs::path dir = fs::absolute(o.args[0]);
+  fs::create_directories(dir / "batches");
+  fs::create_directories(dir / "scripts");
+  for (const fs::path& sub : {dir / "batches", dir / "scripts"}) {   // a previous plan's files
+    for (const auto& e : fs::directory_iterator(sub)) {
+      std::string n = e.path().filename().string();
+      if (n.rfind("parse-", 0) == 0 || n == "publish.sh") fs::remove(e.path());
+    }
+  }
+  const size_t n = plan.work.empty() ? 0
+                   : std::min(plan.work.size(), o.batches ? o.batches : (plan.work.size() + 199) / 200);
+  const std::string hx = sh_quote(g_self.string()), root = sh_quote(repo.root.string());
+  nlohmann::json tasks = nlohmann::json::array();
+  std::vector<std::string> ids;
+  for (size_t b = 0; b < n; ++b) {
+    char name[32];
+    std::snprintf(name, sizeof name, "parse-%04zu", b);
+    std::ofstream list(dir / "batches" / (std::string(name) + ".txt"));
+    size_t count = 0;
+    for (size_t i = b; i < plan.work.size(); i += n, ++count) list << plan.work[i].first << " " << plan.work[i].second << "\n";
+    std::ofstream sh(dir / "scripts" / (std::string(name) + ".sh"));
+    sh << "#!/bin/sh\n# hxast: parse " << count << " file contents of " << short_id(plan.commit) << " (written by plan-helios)\n"
+       << "exec " << hx << " -C " << root << " parse-batch " << sh_quote((dir / "batches" / (std::string(name) + ".txt")).string()) << "\n";
+    tasks.push_back({{"id", name}, {"priority", static_cast<int>(count)}, {"runtime", "sh"}, {"script_name", std::string(name) + ".sh"}});
+    ids.push_back(name);
+  }
+  {
+    std::ofstream pj(dir / "plan.json");
+    pj << plan_to_json(plan).dump() << "\n";
+    std::ofstream sh(dir / "scripts" / "publish.sh");
+    sh << "#!/bin/sh\n# hxast: publish the index of " << short_id(plan.commit) << " once every batch is parsed\n"
+       << "exec " << hx << " -C " << root << " publish " << sh_quote((dir / "plan.json").string()) << "\n";
+  }
+  tasks.push_back({{"id", "publish"}, {"priority", 0}, {"deps", ids}, {"runtime", "sh"}, {"script_name", "publish.sh"}});
+  std::ofstream(dir / "tasks.json") << tasks.dump(2) << "\n";
+
+  std::cout << "hxast: plan for " << short_id(plan.commit) << ": " << plan.snapshot.files.size() << " files, "
+            << plan.work.size() << " file contents to parse in " << n << " batch(es), then publish"
+            << (plan.delta ? " (changes since " + short_id(plan.base) + ")" : "") << "\n"
+            << "wrote " << (dir / "tasks.json").string() << " and " << n + 1 << " script(s)\n\n"
+            << "run it on Helios (the workers need this repository and hxast at the same paths, e.g. a shared disk):\n"
+            << "  SCRIPTS_DIR=" << sh_quote((dir / "scripts").string()) << " master_node " << sh_quote((dir / "tasks.json").string()) << "\n"
+            << "  MASTER_IP=<master address> worker_node      # on each worker\n";
+  return 0;
+}
+
+int cmd_parse_batch(const Repo& repo, const Options& o) {
+  if (o.args.size() != 1) throw std::runtime_error("usage: hxast parse-batch <file with one 'language blob-id' per line>");
+  Store store(repo.git_dir / "hxast", kPipelineId);
+  std::ifstream in(o.args[0]);
+  if (!in) throw std::runtime_error("cannot read " + o.args[0]);
+  std::vector<std::pair<std::string, std::string>> items;
+  for (std::string lang, oid; in >> lang >> oid;) {
+    if (!language_by_name(lang)) throw std::runtime_error("unknown language in batch: " + lang);
+    items.emplace_back(lang, oid);
+  }
+  size_t parsed = ensure_parsed(repo, store, items);
+  std::cout << "hxast: parsed " << parsed << " of " << items.size() << " (the rest were stored already)\n";
+  return 0;
+}
+
+int cmd_publish(const Repo& repo, const Options& o) {
+  if (o.args.size() != 1) throw std::runtime_error("usage: hxast publish <plan.json>");
+  Store store(repo.git_dir / "hxast", kPipelineId);
+  std::ifstream in(o.args[0]);
+  if (!in) throw std::runtime_error("cannot read " + o.args[0]);
+  UpdatePlan plan = plan_from_json(nlohmann::json::parse(in));
+  if (repo.resolve(plan.commit) != plan.commit) throw std::runtime_error("the plan's commit is not in this repository");
+  if (plan.delta && !store.has_snapshot(plan.base)) throw std::runtime_error("the plan's base commit is no longer indexed; plan again");
+  print_update(publish_update(store, plan, plan.work.size(), 0, 0));
+  return 0;
+}
+
+// -------------------------------------------------------------------- bench
+
+// Measures this repository on a scratch index (the real one is not touched): a cold index of an older
+// commit, every commit after it one by one, a no-op update, storage, loading the index for the bot and
+// picking the context for one question.
+int cmd_bench(const Repo& repo, const Options& o) {
+  using clock = std::chrono::steady_clock;
+  auto ms_since = [](clock::time_point t) { return std::chrono::duration<double, std::milli>(clock::now() - t).count(); };
+  const std::string tip = repo.resolve(o.rev);
+  std::vector<std::string> chain;   // oldest first
+  {
+    std::istringstream rl(run_git(repo.root, {"rev-list", "--first-parent", "--max-count=" + std::to_string(o.commits + 1), tip}));
+    for (std::string c; std::getline(rl, c);) if (!c.empty()) chain.insert(chain.begin(), c);
+  }
+  fs::path dir = repo.git_dir / ("hxast-bench-" + std::to_string(::getpid()));
+  struct Cleanup {
+    fs::path p;
+    ~Cleanup() { std::error_code ec; fs::remove_all(p, ec); }
+  } cleanup{dir};
+  Store store(dir, kPipelineId);
+
+  std::cout << "hxast bench: " << repo.root.filename().string() << " at " << short_id(tip) << ", " << o.jobs << " thread(s)\n";
+  auto t = clock::now();
+  UpdateStats cold = update(repo, store, chain.front(), o.jobs, false);
+  double cold_ms = ms_since(t);
+  std::cout << "  cold index      " << cold.files << " files (" << cold.parsed << " parsed) in "
+            << static_cast<long>(cold_ms + 0.5) << " ms";
+  if (cold_ms > 0 && cold.parsed) std::cout << "  = " << static_cast<long>(cold.parsed * 1000.0 / cold_ms) << " files/s";
+  std::cout << "   [" << short_id(chain.front()) << "]\n";
+
+  std::vector<double> inc;
+  size_t inc_parsed = 0;
+  for (size_t i = 1; i < chain.size(); ++i) {
+    t = clock::now();
+    UpdateStats s = update(repo, store, chain[i], o.jobs, false);
+    inc.push_back(ms_since(t));
+    inc_parsed += s.parsed;
+  }
+  if (!inc.empty()) {
+    std::vector<double> sorted = inc;
+    std::sort(sorted.begin(), sorted.end());
+    std::cout << "  each commit     " << inc.size() << " commits: median " << static_cast<long>(sorted[sorted.size() / 2] + 0.5)
+              << " ms, slowest " << static_cast<long>(sorted.back() + 0.5) << " ms, " << inc_parsed << " file contents parsed in all\n";
+  }
+  t = clock::now();
+  update(repo, store, tip, o.jobs, false);
+  std::cout << "  no-op update    " << static_cast<long>(ms_since(t) + 0.5) << " ms\n";
+
+  uintmax_t jz = 0, raw = 0, sym = 0, snap = 0;
+  size_t asts = 0, full = 0, deltas = 0;
+  for (const auto& e : fs::recursive_directory_iterator(dir / "asts")) {
+    if (!e.is_regular_file()) continue;
+    std::string n = e.path().filename().string();
+    if (n.size() > 3 && n.compare(n.size() - 3, 3, ".jz") == 0) {
+      ++asts;
+      jz += e.file_size();
+      std::ifstream f(e.path(), std::ios::binary);
+      unsigned char h[8] = {};
+      f.read(reinterpret_cast<char*>(h), 8);
+      uint64_t size = 0;
+      for (int k = 7; k >= 0; --k) size = (size << 8) | h[k];
+      raw += size;
+    } else if (n.find(".sym.json") != std::string::npos) {
+      sym += e.file_size();
+    }
+  }
+  for (const auto& e : fs::directory_iterator(dir / "snapshots")) {
+    snap += e.file_size();
+    std::ifstream f(e.path());
+    std::string head(200, '\0');
+    f.read(head.data(), 200);
+    (head.find("\"base\"") != std::string::npos ? deltas : full)++;
+  }
+  auto mb = [](uintmax_t b) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.1f MB", b / 1048576.0);
+    return std::string(buf);
+  };
+  std::cout << "  storage         " << asts << " ASTs: " << mb(jz) << " compressed (" << mb(raw) << " as JSON), symbols "
+            << mb(sym) << ", snapshots " << mb(snap) << " (" << full << " full, " << deltas << " as changes)\n";
+
+  RepoService svc(repo, repo.root.filename().string(), kPipelineId, o.jobs, dir);
+  t = clock::now();
+  svc.find_symbols(tip, "main", "", 5);
+  std::cout << "  load for bot    " << static_cast<long>(ms_since(t) + 0.5) << " ms (symbols and links of every file)\n";
+  ContextRequest req;
+  req.commit = tip;
+  req.question = "How is this repository organised, and where does the main work happen?";
+  t = clock::now();
+  ContextPack pack = build_context(svc, req);
+  std::cout << "  context pack    " << static_cast<long>(ms_since(t) + 0.5) << " ms, " << pack.tokens << " tokens for one question\n";
+
+  struct rusage ru {};
+  getrusage(RUSAGE_SELF, &ru);
+#ifdef __APPLE__
+  double rss = ru.ru_maxrss / 1048576.0;   // bytes
+#else
+  double rss = ru.ru_maxrss / 1024.0;      // kilobytes
+#endif
+  std::cout << "  peak memory     " << static_cast<long>(rss + 0.5) << " MB\n";
+  if (cold.parsed < 200) {
+    std::cout << "  projection      not shown: " << cold.parsed << " files are too few (fixed costs would dominate)\n";
+  } else {
+    double per_file = cold_ms / cold.parsed;
+    std::cout << "  projection      at this speed, a cold index of 10,000 files takes about "
+              << static_cast<long>(per_file * 10000 / 1000 + 0.5) << " s and 100,000 files about "
+              << static_cast<long>(per_file * 100000 / 1000 + 0.5) << " s; a commit costs what it changes\n";
+  }
+  return 0;
+}
+
 // --------------------------------------------------------------------- hook
 
 int cmd_install_hook(const Repo& repo, const Options& o) {
@@ -452,6 +693,7 @@ int cmd_install_hook(const Repo& repo, const Options& o) {
 int main(int argc, char** argv) {
   std::signal(SIGPIPE, SIG_IGN);  // writing to an exited git process must not kill us
   try {
+    g_self = find_self(argc > 0 ? argv[0] : nullptr);
     Options o = parse_args(argc, argv);
     if (o.command.empty() || o.command == "help") {
       std::cout << kUsage;
@@ -475,6 +717,10 @@ int main(int argc, char** argv) {
     if (o.command == "status") return cmd_status(repo, o);
     if (o.command == "verify") return cmd_verify(repo, o);
     if (o.command == "install-hook") return cmd_install_hook(repo, o);
+    if (o.command == "plan-helios") return cmd_plan_helios(repo, o);
+    if (o.command == "parse-batch") return cmd_parse_batch(repo, o);
+    if (o.command == "publish") return cmd_publish(repo, o);
+    if (o.command == "bench") return cmd_bench(repo, o);
     std::cerr << "hxast: unknown command '" << o.command << "'\n\n" << kUsage;
     return 2;
   } catch (const std::exception& e) {

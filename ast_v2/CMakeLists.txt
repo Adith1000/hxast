@@ -135,3 +135,26 @@ add_test(NAME links
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/links.sh $<TARGET_FILE:hxast>)
 add_test(NAME server
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/server.sh $<TARGET_FILE:hxast> $<TARGET_FILE:mock_llm>)
+
+# ---------------------------------------------------------------------------
+# Optional: the unmodified Helios master and worker (need ZeroMQ and cppzmq), so 'hxast plan-helios' can be
+# run on a cluster and tested here. Skipped quietly when ZeroMQ is not installed.
+# ---------------------------------------------------------------------------
+find_path(ZMQ_HPP_DIR zmq.hpp)
+find_library(ZMQ_LIBRARY zmq)
+if(ZMQ_HPP_DIR AND ZMQ_LIBRARY)
+  add_executable(master_node ${HELIOS_DIR}/src/main.cpp ${HELIOS_DIR}/src/parser.cpp ${HELIOS_DIR}/src/scheduler.cpp
+                             ${HELIOS_DIR}/src/tracer.cpp)
+  add_executable(worker_node ${HELIOS_DIR}/src/worker.cpp)
+  foreach(t master_node worker_node)
+    target_include_directories(${t} PRIVATE ${HELIOS_DIR}/include ${ZMQ_HPP_DIR})
+    target_link_libraries(${t} PRIVATE ${ZMQ_LIBRARY} Threads::Threads)
+    target_compile_options(${t} PRIVATE -w)
+  endforeach()
+  add_test(NAME cluster
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/cluster.sh $<TARGET_FILE:hxast> $<TARGET_FILE:master_node>
+            $<TARGET_FILE:worker_node>)
+  set_tests_properties(cluster PROPERTIES RUN_SERIAL TRUE TIMEOUT 120)   # Helios uses fixed ports 5555-5558, 8080
+else()
+  message(STATUS "ZeroMQ not found: the Helios master/worker and the cluster test are not built")
+endif()

@@ -59,7 +59,8 @@ std::vector<std::string> name_words(const std::string& name);
 
 class RepoService {
  public:
-  RepoService(Repo repo, std::string name, const std::string& pipeline_id, unsigned jobs);
+  // `store_dir`: where the index lives (default <git dir>/hxast; 'hxast bench' uses a scratch folder).
+  RepoService(Repo repo, std::string name, const std::string& pipeline_id, unsigned jobs, fs::path store_dir = {});
 
   const Repo& repo() const { return repo_; }
   const std::string& name() const { return name_; }
