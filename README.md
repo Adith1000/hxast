@@ -1,99 +1,52 @@
-# Helios-DAG: High-Throughput Distributed Workflow Engine
+# hxast
 
-**Helios-DAG** is a high-performance, fault-tolerant distributed task scheduler written in C++20. It utilizes **ZeroMQ** for asynchronous messaging to orchestrate complex Directed Acyclic Graphs (DAGs) across a cluster of worker nodes. 
+hxast keeps an index of a git repository's syntax trees. When you commit, it parses only the files that changed. You can browse the trees in a web page, ask a bot about the code, or let Claude Code query the index over MCP.
 
-The system is designed to handle thousands of inter-dependent tasks with sub-millisecond scheduling latency, featuring automated cycle detection and real-time node recovery.
+It handles Python, C/C++, JavaScript, TypeScript, Java and Go, and is written in C++20 with tree-sitter.
 
-## 🚀 Key Features
+## Quick start
 
-* **Asynchronous Distribution:** Uses ZeroMQ `PUSH/PULL` patterns for lock-free task dispatching and load balancing across multiple workers.
-* **Dynamic Fault Tolerance:** A dedicated Watchdog thread monitors 1Hz heartbeats via `PUB/SUB`. If a worker fails, its active tasks are automatically re-queued and reassigned within 5 seconds.
-* **Graph Sanitization (Cycle Detection):** Implements a **3-Color Depth-First Search (DFS)** to identify and surgically remove deadlocked cycles before execution begins.
-* **Priority-Aware Scheduling:** Uses a custom `std::priority_queue` implementation of Kahn’s Algorithm to ensure high-priority tasks are dispatched as soon as their dependencies are met.
-* **Live Observability:** Integrated Prometheus-compatible metrics server (via `cpp-httplib`) providing real-time data on throughput, task completion, and active worker counts.
+You need CMake, a C++20 compiler, OpenSSL and zlib. The first configure downloads tree-sitter and its grammars.
 
----
-
-## 📊 Performance Benchmarks
-
-Tested on a local cluster simulation:
-
-| Metric | Result |
-| :--- | :--- |
-| **Total Task Volume** | 10,000 Tasks |
-| **Execution Time** | ~21.2 seconds |
-| **Average Throughput** | **470+ tasks / second** |
-| **Scheduling Complexity** | $\mathcal{O}(V \log V + E)$ |
-| **Recovery Latency** | < 5.0 seconds |
-
----
-
-## 🛠️ Technical Stack
-
-* **Language:** C++20 (Standard Template Library)
-* **Networking:** ZeroMQ (libzmq / cppzmq)
-* **Serialization:** nlohmann/json
-* **Web/Metrics:** cpp-httplib
-* **Build System:** CMake
-
----
-
-## 📂 Project Structure
-
-```text
-Helios-DAG/
-├── src/                # Core Implementations
-│   ├── main.cpp        # Master Orchestrator & Fault Recovery
-│   ├── worker.cpp      # Distributed Worker Logic
-│   ├── scheduler.cpp   # Kahn's Algorithm & DFS Sanitizer
-│   ├── tracer.cpp      # State Tracking & DOT Generation
-│   └── parser.cpp      # JSON DAG Parser
-├── include/            # Header Files
-├── scripts/            # Python DAG Generation Utilities
-├── tests/              # Sample JSON DAGs (Standard, Cyclic, Massive)
-└── CMakeLists.txt      # Build Configuration
-
-
-## ⚡ Quick Start
-
-### Prerequisites
-Ensure you have a C++17 compiler, CMake, ZeroMQ, and Graphviz installed.
 ```bash
-# macOS (Homebrew)
-brew install cmake zeromq graphviz nlohmann-json
+cmake -S ast_v2 -B ast_v2/build
+cmake --build ast_v2/build -j
+ast_v2/build/hxast serve --open
 ```
 
-### Build Instructions
+Type a folder or an `https://` git URL into the page to index it. The bot needs a Gemini or Claude API key; everything else works without one.
+
+From the command line:
+
 ```bash
-mkdir build && cd build
-cmake ..
-make -j4
+hxast update                                    # index the current commit
+hxast changes                                   # functions and classes this commit touched
+hxast history shop/pricing.py bulk_discount     # commits that changed one function
+hxast context "who calls bulk_discount?"        # code the bot would be given, no model needed
 ```
 
-### Running the Engine
-**1. Start the Master Node:**
+## Why syntax trees
+
+A bot that searches a repository as text spends many calls finding the right code. hxast already knows where each function is defined and what calls it, so it can send the relevant source with the question. On the 30 test questions for the sample repository, the code it picks contains every fact needed, using about 280 tokens per question. You can rerun that check without an API key; see [Measuring](ast_v2/README.md#measuring).
+
+## What's in this repository
+
+| Folder | Contents |
+| :-- | :-- |
+| [`ast_v2/`](ast_v2) | The current version. Its [README](ast_v2/README.md) covers every feature and setting, and [DESIGN.md](ast_v2/DESIGN.md) explains the internals |
+| `ast_v1/`, `ast_v0/` | Earlier versions, kept for comparison |
+| `src/`, `include/` | [Helios](https://github.com/Adith1000/Helios-DAG-Engine), the task engine that runs the indexing jobs |
+
+## Tests
+
 ```bash
-./scheduler_master ../tests/tasks.json
+ctest --test-dir ast_v2/build --output-on-failure
 ```
 
-**2. Start the Worker Nodes (Open in separate terminals):**
-```bash
-./worker
-./worker
-./worker
-./worker
-```
+GitHub Actions runs the same tests on Linux and macOS.
 
-**3. Monitor Live Metrics:**
-```bash
-curl http://localhost:8080/metrics
-```
+## Limits
 
----
-
-## 📊 Visualizing the DAG
-
-The engine automatically generates `dag.dot` state files during execution. To render the visual graph:
-```bash
-dot -Tpng dag.dot -o graph_output.png
-```
+- Only commits are indexed, not uncommitted edits.
+- Calls through dynamic imports, reflection or macros aren't followed.
+- When the code doesn't state a value's type, a method call is linked by name only, and marked that way.
